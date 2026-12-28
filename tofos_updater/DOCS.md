@@ -1,0 +1,34 @@
+# Configuration
+
+Use a separate fine-grained GitHub token: [create token](https://github.com/settings/personal-access-tokens/new) · [manage tokens](https://github.com/settings/personal-access-tokens). Select only your private repository and read-only Contents/Metadata permissions. Enter the token directly into this App's Configuration password field. Never put it in a repository, chat, log or support screenshot.
+
+- **Primary release repository:** owner/name for your private GitHub repository. The example must be replaced.
+- **Release catalogue branch and file path:** the location of your privately maintained, versioned release catalogue.
+- **Trust primary source for approved installs:** leave off until the release source is verified and deliberately trusted.
+- **Enable production updates:** leave off for initial inventory. Turning this on does not bypass per-release approval, dependency, compatibility, health, file identity or explicit plan checks.
+- **Additional sources:** separate private repositories, each with its own dedicated read-only token and source trust.
+
+## One-time move from a local App to the App Store version
+
+The App Store version has a different Supervisor identity and private data directory. It does not automatically inherit the local App's credentials, current transaction or backups.
+
+1. Resolve all pending, running, degraded or ambiguous transactions in the local App. Do not migrate while a CC update or rollback is in progress.
+2. Create a Home Assistant backup including the local Updater App. Note its non-secret repository, branch, catalogue path and managed component selection. Keep the old App's backup and transaction journal intact.
+3. Stop the local App and disable its start-on-boot and watchdog options. Do not uninstall it. Do not run both Updaters concurrently.
+4. Add the repository in the App Store and install the repository App. Enter the existing private release source and read-only token using its Configuration tab. Keep Apply and source trust off initially. Start this App only.
+5. Sync, review versions and file comparisons, then select the intended managed CCs. Verify inventory matches the local App. Enable approved source trust and Apply only once the new App is accepted.
+6. Retain the stopped local App and existing backup for its earlier rollback history. For a historical rollback, stop the new App first and inspect the old journal and all actual current files; do not replay an old transaction blindly. Never run both Apps at once.
+
+Future Updater version updates are available through the normal HA App Store/Updates interface. Refresh the App Store manually if needed. Stop active Updater jobs before updating the App. Its normal upgrades preserve its own private data. A Core restart is not required for an App-only upgrade.
+
+## CC update workflow
+
+Sync reads the private catalogue and compares installed files with the matching original version. Details show actual/expected sizes/hashes and source commits. **Verify release files** only downloads and checks the exact pinned release, without replacing installed files. Individually approved updates or new file-only installs use explicit previews; combine independently eligible selected releases in a single reviewed batch. Update All excludes controlled, unapproved, unknown, unconfigured and drifted releases.
+
+Restart defaults unchecked. Confirm the exact plan, review pending status, and explicitly confirm Restart HA when ready. After the restart, inspect runtime verification and transaction completion. File-only installs still require separate integration setup and acceptance. If startup or health verification fails, follow the transaction's recovery instructions; do not force or repeat restarts.
+
+## Recovery
+
+Keep an independent HA backup. Private App data holds the active journal and verified backups; the host configuration mount holds original and quarantined CC directories under `.tofos_updater`. Do not delete these during troubleshooting. If ingress is down, use the App logs and normal HA Supervisor/console recovery tools. Do not overwrite SQL, history, HA configuration entries or MQTT data. No hardware control, arbitrary service execution or HA Core/OS upgrade is in scope.
+
+The App's test suite uses offline Supervisor and catalogue mocks. A real App Store migration, live Supervisor update and rollback are separate acceptance checks.

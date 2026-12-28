@@ -1,0 +1,395 @@
+"""Strict private TOFOS catalogue, safe file identity and dependency plan."""
+from __future__ import annotations
+import hashlib, json, os, re, stat
+from dataclasses import dataclass
+from pathlib import Path, PurePosixPath
+
+REPO = "example/private-releases"
+CATALOG_PATH = "projects/TOFOS_automations/release_catalog/v1/catalog.json"
+MAX_FILE = 8*1024*1024
+MAX_TREE = 128*1024*1024
+MAX_FILES = 2048
+DOMAIN = re.compile(r"tofos_[a-z0-9_]{1,70}\Z")
+SHA = re.compile(r"[0-9a-f]{40}\Z")
+DIGEST = re.compile(r"[0-9a-f]{64}\Z")
+VERSION = re.compile(r"[0-9]+(?:\.[0-9]+){1,3}\Z")
+PART = re.compile(r"[A-Za-z0-9_.@-]{1,150}\Z")
+STATUS = {"candidate", "staging", "approved", "withdrawn"}
+
+class Rejected(ValueError):
+    pass
+
+def require(ok, code):
+    if not ok:
+        raise Rejected(code)
+
+def canonical(obj):
+    return json.dumps(obj, sort_keys=True, separators=(",", ":"), ensure_ascii=True, allow_nan=False).encode()
+def hash_bytes(data):
+    return hashlib.sha256(data).hexdigest()
+def git_blob(data):
+    return hashlib.sha1(b"blob " + str(len(data)).encode() + b"\0" + data).hexdigest()
+def valid_domain(domain):
+    require(isinstance(domain,str) and DOMAIN.fullmatch(domain), "DOMAIN_INVALID")
+    return domain
+def version(v):
+    require(isinstance(v,str) and VERSION.fullmatch(v), "VERSION_INVALID")
+    return tuple(int(x) for x in v.split("."))
+def path_parts(p):
+    require(isinstance(p,str) and 0<len(p)<=512 and "\\" not in p and not p.startswith("/"), "PATH_INVALID")
+    parts=p.split("/")
+    require(all(PART.fullmatch(x) and x not in (".","..") and not x.startswith(".") for x in parts), "PATH_INVALID")
+    return parts
+def valid_repository(repo):
+    require(isinstance(repo,str) and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9-]{0,38}/[A-Za-z0-9_.-]{1,100}",repo) and not repo.split("/")[1].startswith(".") and ".." not in repo.split("/")[1],"REPOSITORY_INVALID")
+    return repo
+def source_root(root,domain,repository=REPO,restrict_tofos_roots=None):
+    parts=path_parts(root)
+    require(parts[-2:]==["custom_components",domain],"SOURCE_ROOT_INVALID")
+    if restrict_tofos_roots is True or (restrict_tofos_roots is None and repository.casefold()==REPO.casefold()):
+        require(parts[:2]==["projects","TOFOS_automations"] or parts[:3]==["projects","Home_Assistant_Cards","IHD_Electricity"],"SOURCE_ROOT_INVALID")
+    return root
+def read_json(data):
+    def pairs(xs):
+        out={}
+        for k,v in xs:
+            if k in out: raise Rejected("DUPLICATE_JSON_KEY")
+            out[k]=v
+        return out
+    try: return json.loads(data,object_pairs_hook=pairs,parse_constant=lambda _: (_ for _ in ()).throw(Rejected("NONFINITE_JSON")))
+    except (ValueError,UnicodeError,RecursionError) as e:
+        if isinstance(e,Rejected): raise
+        raise Rejected("JSON_INVALID") from None
+
+def assert_files(records):
+    require(isinstance(records,list) and 0<len(records)<=MAX_FILES,"FILES_INVALID")
+    result={}
+    folded=set()
+    directories={}
+    total=0
+    for r in records:
+        require(isinstance(r,dict),"FILE_INVALID")
+        p=r.get("path")
+        parts=path_parts(p)
+        require(not any(x=="__pycache__" for x in parts) and not p.endswith((".pyc",".pyo")),"GENERATED_CACHE_NOT_RELEASE")
+        require(p.casefold() not in folded,"DUPLICATE_PATH")
+        folded.add(p.casefold())
+        for i in range(1,len(parts)):
+            d="/".join(parts[:i])
+            require(directories.get(d.casefold(),d)==d,"CASE_COLLISION")
+            directories[d.casefold()]=d
+        require(type(r.get("size")) is int and 0<=r["size"]<=MAX_FILE,"FILE_SIZE_INVALID")
+        require(isinstance(r.get("sha256"),str) and DIGEST.fullmatch(r["sha256"]),"FILE_DIGEST_INVALID")
+        require(isinstance(r.get("git_blob_sha"),str) and SHA.fullmatch(r["git_blob_sha"]),"GIT_BLOB_INVALID")
+        result[p]=dict(path=p,size=r["size"],sha256=r["sha256"],git_blob_sha=r["git_blob_sha"])
+        total+=r["size"]
+    require(total<=MAX_TREE and not set(directories).intersection(folded),"TREE_SIZE_OR_COLLISION")
+    require("manifest.json" in result and "__init__.py" in result,"COMPONENT_FILES_MISSING")
+    return result
+
+def validate_catalog(raw, allowed, repository=REPO,restrict_tofos_roots=None):
+    require(isinstance(raw,dict) and type(raw.get("schema_version")) is int and raw["schema_version"]==1 and isinstance(raw.get("source_repository"),str) and raw["source_repository"].casefold()==repository.casefold(),"CATALOG_INVALID")
+    entries=raw.get("releases")
+    require(isinstance(entries,list) and len(entries)<=200,"RELEASE_COUNT_INVALID")
+    by_id={}
+    for e in entries:
+        require(isinstance(e,dict) and not any(k in e for k in ("source_repo","source_install_trusted","not_allowed")),"RELEASE_INVALID")
+        d=valid_domain(e.get("domain")); v=e.get("manifest_version"); version(v)
+        ident=e.get("id"); require(ident==d+"@"+v and ident not in by_id,"RELEASE_ID_INVALID")
+        require(e.get("status") in STATUS,"RELEASE_STATUS_INVALID")
+        require(isinstance(e.get("source_commit"),str) and SHA.fullmatch(e["source_commit"]),"SOURCE_COMMIT_INVALID")
+        source_root(e.get("source_root"),d,repository,restrict_tofos_roots)
+        files=assert_files(e.get("files"))
+        require(files["manifest.json"]["sha256"]==e.get("manifest_sha256"),"MANIFEST_HASH_INVALID")
+        require(isinstance(e.get("ha_compatibility"),dict),"COMPATIBILITY_INVALID")
+        compat=e["ha_compatibility"].get("verified_versions",[])
+        require(isinstance(compat,list) and len(compat)<=100,"COMPATIBILITY_INVALID")
+        for x in compat: version(x)
+        deps=e.get("dependencies")
+        require(isinstance(deps,list) and len(deps)<=30,"DEPENDENCIES_INVALID")
+        seen=set()
+        for dep in deps:
+            require(isinstance(dep,dict),"DEPENDENCY_INVALID")
+            dd=valid_domain(dep.get("domain"))
+            require(dd!=d and dd not in seen,"DEPENDENCY_DUPLICATE")
+            seen.add(dd); version(dep.get("required_version"))
+            compatible=dep.get("compatible_versions",[])
+            require(isinstance(compatible,list) and len(compatible)<=20 and all(isinstance(x,str) for x in compatible) and len(set(compatible))==len(compatible),"DEPENDENCY_COMPATIBILITY_INVALID")
+            for cv in compatible:version(cv)
+        for key in ("manual_activation_required","manual_acceptance_required","automatic_update_all_eligible","rollback_approved","restart_required"):
+            require(type(e.get(key)) is bool,"FLAG_INVALID:"+key)
+        manual=e.get("manual_prerequisites",[])
+        require(isinstance(manual,list) and len(manual)<=30 and all(isinstance(x,str) and len(x)<=500 for x in manual),"MANUAL_PREREQUISITE_INVALID")
+        supersedes=e.get("supersedes",[])
+        require(isinstance(supersedes,list) and len(supersedes)<=100 and all(isinstance(x,str) and x.startswith(d+"@") for x in supersedes),"SUPERSEDES_INVALID")
+        # No service execution; this is an availability probe only.
+        probe=e.get("read_only_probe")
+        require(probe is None or (isinstance(probe,str) and re.fullmatch(re.escape(d)+r"\.[a-z0-9_]{1,70}",probe)),"PROBE_INVALID")
+        entity=e.get("runtime_entity")
+        require(entity is None or (isinstance(entity,str) and re.fullmatch(r"sensor\.tofos_[a-z0-9_]{1,100}",entity)),"RUNTIME_ENTITY_INVALID")
+        if e.get("runtime_version") is not None: version(e["runtime_version"])
+        states=e.get("runtime_states",[])
+        require(isinstance(states,list) and len(states)<=20 and all(isinstance(x,str) and 0<len(x)<=100 and x not in ("unknown","unavailable") for x in states),"RUNTIME_STATES_INVALID")
+        qualification=e.get("first_install")
+        if qualification is not None:
+            require(isinstance(qualification,dict) and set(qualification)=={"core","post_install","require_no_config_entry"},"FIRST_INSTALL_INVALID")
+            version(qualification["core"])
+            require(isinstance(qualification["post_install"],str) and 0<len(qualification["post_install"])<=1000 and qualification["require_no_config_entry"] is True,"FIRST_INSTALL_INVALID")
+            require(e["status"]=="staging" and not e["automatic_update_all_eligible"] and e["rollback_approved"] and e["manual_acceptance_required"] and e["manual_activation_required"] and not e.get("manual_prerequisites") and e["restart_required"] and bool(supersedes) and entity and e.get("runtime_version") and states,"FIRST_INSTALL_INVALID")
+        inactive=e.get("unconfigured_install")
+        if inactive is not None:
+            require(qualification is None and isinstance(inactive,dict) and set(inactive)=={"core","post_install","allow_absent","required_loaded_domains"},"UNCONFIGURED_INSTALL_INVALID")
+            version(inactive["core"])
+            required=inactive["required_loaded_domains"]
+            require(isinstance(required,list) and len(required)<=30 and all(isinstance(x,str) and re.fullmatch(r"[a-z][a-z0-9_]{0,99}",x) and x!=d for x in required) and len(set(required))==len(required),"UNCONFIGURED_INSTALL_INVALID")
+            require(type(inactive["allow_absent"]) is bool and (inactive["allow_absent"] or bool(supersedes)) and isinstance(inactive["post_install"],str) and 0<len(inactive["post_install"])<=1000,"UNCONFIGURED_INSTALL_INVALID")
+            require(e["status"]=="staging" and not e["automatic_update_all_eligible"] and e["rollback_approved"] and e["manual_activation_required"] and e["manual_acceptance_required"] and e["restart_required"],"UNCONFIGURED_INSTALL_INVALID")
+        if e.get("status")=="approved":
+            require(bool(compat) and qualification is None and inactive is None,"APPROVED_COMPATIBILITY_MISSING")
+        # Display strings bounded; we never execute text in source catalogue.
+        for k in ("name","release_label","notes","install_doc","install_group"):
+            require(isinstance(e.get(k,""),str) and len(e.get(k,""))<=4000,"TEXT_INVALID")
+        require(type(e.get("install_order",0)) is int and 0<=e.get("install_order",0)<=1000,"INSTALL_ORDER_INVALID")
+        if d in allowed: by_id[ident]=dict(e,files=files,supersedes=supersedes)
+        else: by_id[ident]=dict(e,files=files,supersedes=supersedes,not_allowed=True)
+    return by_id
+
+def regular_dir(path):
+    return stat.S_ISDIR(path.lstat().st_mode) and not path.is_symlink()
+
+def scan_tree(root):
+    """Read only regular file bytes. Paths are case-insensitive-unique; no links."""
+    if not root.exists() and not root.is_symlink(): return None
+    require(regular_dir(root),"UNSAFE_COMPONENT_DIRECTORY")
+    result={}; names=set(); count=0; total=0
+    for dirname,dirs,files in os.walk(root,followlinks=False):
+        here=Path(dirname)
+        for name in dirs+files:
+            p=here/name
+            rel=p.relative_to(root).as_posix()
+            path_parts(rel)
+            require(rel.casefold() not in names,"LOCAL_CASE_COLLISION")
+            names.add(rel.casefold())
+            st=p.lstat()
+            if name in dirs:
+                require(stat.S_ISDIR(st.st_mode) and not p.is_symlink(),"LOCAL_LINK_OR_SPECIAL")
+            else:
+                require(stat.S_ISREG(st.st_mode) and st.st_nlink==1,"LOCAL_LINK_OR_SPECIAL")
+                require(st.st_size<=MAX_FILE,"LOCAL_FILE_TOO_LARGE")
+                count+=1; total+=st.st_size
+                require(count<=MAX_FILES and total<=MAX_TREE,"LOCAL_TREE_TOO_LARGE")
+                # Open with O_NOFOLLOW, verify file type/size after open.
+                fd=os.open(p,os.O_RDONLY|os.O_NOFOLLOW)
+                try:
+                    opened=os.fstat(fd)
+                    require(stat.S_ISREG(opened.st_mode) and opened.st_ino==st.st_ino and opened.st_dev==st.st_dev,"LOCAL_CHANGED")
+                    with os.fdopen(fd,"rb",closefd=False) as handle: data=handle.read(MAX_FILE+1)
+                    require(len(data)==st.st_size and len(data)<=MAX_FILE,"LOCAL_CHANGED")
+                finally: os.close(fd)
+                result[rel]={"size":len(data),"sha256":hash_bytes(data),"git_blob_sha":git_blob(data),"mode":stat.S_IMODE(st.st_mode),"uid":st.st_uid,"gid":st.st_gid}
+    return result
+
+def is_cache(p):
+    return "__pycache__" in PurePosixPath(p).parts and p.endswith(".pyc")
+def code_identity(tree):
+    if tree is None: return None
+    return {p:{k:r[k] for k in ("size","sha256","git_blob_sha")} for p,r in tree.items() if not is_cache(p)}
+def release_identity(e):
+    return {p:{k:r[k] for k in ("size","sha256","git_blob_sha")} for p,r in e["files"].items()}
+def fingerprint(tree):
+    return hash_bytes(canonical(tree))
+def match_release(tree,e):
+    return code_identity(tree)==release_identity(e)
+def verify_file(data,entry):
+    require(len(data)==entry["size"] and hash_bytes(data)==entry["sha256"] and git_blob(data)==entry["git_blob_sha"],"DOWNLOAD_DIGEST_MISMATCH")
+def verify_manifest(treepath,e):
+    raw=(treepath/"manifest.json").read_bytes()
+    require(hash_bytes(raw)==e["manifest_sha256"],"MANIFEST_HASH_MISMATCH")
+    m=read_json(raw)
+    require(isinstance(m,dict) and m.get("domain")==e["domain"] and m.get("version")==e["manifest_version"],"MANIFEST_ID_MISMATCH")
+    if e.get("unconfigured_install"):
+        require(m.get("config_flow") is True,"UNCONFIGURED_INSTALL_REQUIRES_CONFIG_FLOW")
+        deps=m.get("dependencies",[])
+        require(isinstance(deps,list) and all(isinstance(x,str) for x in deps) and set(deps)<=set(e["unconfigured_install"]["required_loaded_domains"]),"UNCONFIGURED_DEPENDENCIES_UNDECLARED")
+    for p in e["files"]:
+        if p.endswith(".py"):
+            try: compile((treepath/p).read_bytes(),p,"exec",dont_inherit=True)
+            except (SyntaxError,ValueError,UnicodeError) as err: raise Rejected("PYTHON_SYNTAX_FAILED:"+p) from None
+
+def discover_components(root):
+    """Manifest-only discovery, no imported code and no symlink traversal."""
+    require(regular_dir(root),"CUSTOM_COMPONENTS_ROOT_UNSAFE")
+    rows={}
+    rootfd=os.open(root,os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW)
+    try:
+        names=os.listdir(rootfd)
+        require(len(names)<=1000,"LOCAL_INVENTORY_TOO_LARGE")
+        for domain in sorted(names):
+            if not re.fullmatch(r"[a-zA-Z0-9_]{1,100}",domain) or domain=="__pycache__":
+                continue
+            fd=None
+            try:
+                st=os.stat(domain,dir_fd=rootfd,follow_symlinks=False)
+                if not stat.S_ISDIR(st.st_mode):
+                    if stat.S_ISLNK(st.st_mode):
+                        rows[domain]={"name":domain,"version":None,"state":"UNSAFE_OR_INVALID"}
+                    continue
+                fd=os.open(domain,os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW,dir_fd=rootfd)
+                mfd=os.open("manifest.json",os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK,dir_fd=fd)
+                try:
+                    mst=os.fstat(mfd)
+                    require(stat.S_ISREG(mst.st_mode) and mst.st_size<=128*1024,"LOCAL_MANIFEST_INVALID")
+                    with os.fdopen(mfd,"rb",closefd=False) as handle: raw=handle.read(128*1024+1)
+                    require(len(raw)==mst.st_size,"LOCAL_MANIFEST_INVALID")
+                finally:os.close(mfd)
+                m=read_json(raw)
+                require(isinstance(m,dict) and m.get("domain")==domain,"LOCAL_MANIFEST_INVALID")
+                name=m.get("name",domain); ver=m.get("version")
+                require(isinstance(name,str) and 0<len(name)<=200,"LOCAL_MANIFEST_INVALID")
+                require(ver is None or isinstance(ver,str) and 0<len(ver)<=100,"LOCAL_MANIFEST_INVALID")
+                rows[domain]={"name":name,"version":ver,"state":"PRESENT"}
+            except (OSError,Rejected,TypeError,UnicodeError):
+                rows[domain]={"name":domain,"version":None,"state":"UNSAFE_OR_INVALID"}
+            finally:
+                if fd is not None:os.close(fd)
+    finally:os.close(rootfd)
+    return rows
+
+def version_label(v):
+    if v is None:return None
+    try:
+        parts=version(v)
+        return "V"+str(parts[0])+"."+".".join(f"{n:02d}" for n in parts[1:])
+    except Rejected:return str(v)
+
+def version_relation(installed, target, exact):
+    if installed is None:return "Not installed / version unknown"
+    try:
+        iv,tv=version(installed),version(target)
+    except Rejected:return "Version unverified"
+    if iv==tv:return "Up to date (files verified)" if exact else "Version matches; files not verified"
+    if iv<tv:return "Newer release available"
+    return "Older release"
+
+def inventory(entries,root,allowed):
+    out={}
+    require(regular_dir(root),"CUSTOM_COMPONENTS_ROOT_UNSAFE")
+    for domain in sorted(allowed):
+        valid_domain(domain)
+        try:
+            tree=scan_tree(root/domain)
+            if tree is None:
+                out[domain]={"state":"ABSENT","installed_version":None,"match_id":None,"fingerprint":fingerprint(tree)}
+                continue
+            manifest=read_json((root/domain/"manifest.json").read_bytes())
+            require(manifest.get("domain")==domain and isinstance(manifest.get("version"),str),"LOCAL_MANIFEST_INVALID")
+            matches=[id_ for id_,e in entries.items() if e["domain"]==domain and match_release(tree,e)]
+            # A manual install may retain old files or local changes. Identify a
+            # unique known version, but never represent that as exact source identity.
+            version_matches=[id_ for id_,e in entries.items() if e["domain"]==domain and version(e["manifest_version"])==version(manifest["version"])]
+            row={"state":"MATCHED" if len(matches)==1 else "DRIFT_OR_UNKNOWN","installed_version":manifest["version"],"match_id":matches[0] if len(matches)==1 else None,"fingerprint":fingerprint(tree)}
+            if len(matches)!=1 and len(version_matches)==1:
+                ident=version_matches[0];expected=release_identity(entries[ident]);actual=code_identity(tree)
+                differences={"extra":sorted(actual.keys()-expected.keys()),"missing":sorted(expected.keys()-actual.keys()),"modified":sorted(k for k in actual.keys()&expected.keys() if actual[k]!=expected[k])}
+                reports=[]
+                for kind,paths in differences.items():
+                    for path in paths:
+                        found=actual.get(path);wanted=expected.get(path)
+                        reason=("EXTRA_LOCAL_FILE" if kind=="extra" else "MISSING_LOCAL_FILE" if kind=="missing" else "SIZE_MISMATCH" if found["size"]!=wanted["size"] else "CONTENT_HASH_MISMATCH")
+                        reports.append({"path":path,"reason":reason,"local_size":found["size"] if found else None,"expected_size":wanted["size"] if wanted else None,"local_sha256":found["sha256"] if found else None,"expected_sha256":wanted["sha256"] if wanted else None})
+                row.update(version_match_id=ident,local_differences=differences,file_mismatches=reports,comparison_version=entries[ident]["manifest_version"],comparison_commit=entries[ident]["source_commit"])
+            out[domain]=row
+        except (OSError,Rejected,AttributeError,TypeError) as exc:
+            out[domain]={"state":"UNSAFE_OR_INVALID","installed_version":None,"match_id":None,"fingerprint":None,"inventory_error":str(exc) if isinstance(exc,Rejected) else type(exc).__name__}
+    return out
+
+def baseline_id(row):
+    return row.get("match_id") if row.get("state")=="MATCHED" else row.get("version_match_id") if row.get("state")=="DRIFT_OR_UNKNOWN" else None
+
+def is_local_baseline(row):
+    return row.get("state")=="DRIFT_OR_UNKNOWN" and bool(row.get("version_match_id"))
+
+def eligible(e,installed,core):
+    reasons=[]
+    if e.get("source_install_trusted") is False:reasons.append("SOURCE_READ_ONLY")
+    if e.get("not_allowed"): reasons.append("DOMAIN_NOT_ALLOWED")
+    first=e.get("first_install") or e.get("unconfigured_install")
+    inactive=e.get("unconfigured_install")
+    if e["status"]!="approved" and not first: reasons.append("NOT_APPROVED")
+    if not first and (e.get("manual_acceptance_required") or e.get("manual_activation_required") or e.get("manual_prerequisites")): reasons.append("MANUAL_GATE")
+    if (not first and not e.get("automatic_update_all_eligible")) or not e.get("rollback_approved"): reasons.append("NOT_ROLLBACK_APPROVED")
+    if not e.get("restart_required"): reasons.append("UNSUPPORTED_NO_RESTART_RELEASE")
+    if (core!=first["core"] if first else core not in e["ha_compatibility"]["verified_versions"]): reasons.append("HA_VERSION_NOT_VERIFIED")
+    if not inactive and (not e.get("runtime_entity") or not e.get("runtime_version") or not e.get("runtime_states")): reasons.append("RUNTIME_VERSION_AND_HEALTH_PROBE_REQUIRED")
+    previous=baseline_id(installed)
+    if installed.get("state")=="ABSENT" and inactive and inactive["allow_absent"]:pass
+    elif previous is None: reasons.append("LOCAL_DRIFT_OR_UNKNOWN")
+    elif previous==e["id"]: reasons.append("ALREADY_INSTALLED")
+    elif previous not in e["supersedes"]: reasons.append("LINEAGE_NOT_APPROVED")
+    else:
+        try:
+            if version(e["manifest_version"])<=version(installed["installed_version"]): reasons.append("DOWNGRADE_OR_SAME")
+        except Rejected: reasons.append("LOCAL_VERSION_INVALID")
+    return reasons
+
+def dependency_versions(dep):
+    """Explicitly reviewed exact version alternatives; never infer semver compatibility."""
+    return {dep["required_version"],*dep.get("compatible_versions",[])}
+
+def build_plan(entries,installed,core,selected=None):
+    """Approved stable updates of existing exact release only; explicit dependency closure."""
+    targets={}
+    choices={}
+    for ident,e in entries.items():
+        reasons=eligible(e,installed.get(e["domain"],{}),core)
+        if not reasons: choices.setdefault(e["domain"],[]).append(ident)
+    explicitly_selected=selected is not None
+    if selected is None:
+        # Never include drift or first-install releases in bulk updates.
+        selected=[ids[0] for ids in choices.values() if len(ids)==1 and not entries[ids[0]].get("first_install") and not entries[ids[0]].get("unconfigured_install") and not is_local_baseline(installed.get(entries[ids[0]]["domain"],{})) and not any(is_local_baseline(installed.get(dep["domain"],{})) for dep in entries[ids[0]]["dependencies"])]
+    require(isinstance(selected,list) and len(selected)==len(set(selected)) and len(selected)<=50,"SELECTION_INVALID")
+    for ident in selected:
+        e=entries.get(ident)
+        require(e is not None and ident in choices.get(e["domain"],[]),"SELECTION_NOT_ELIGIBLE")
+        require(e["domain"] not in targets,"TWO_RELEASES_ONE_DOMAIN")
+        targets[e["domain"]]=ident
+    # Require exact dependency version or exact single eligible upgrade. No hidden fill-in of unknown external dependencies.
+    local_dependencies=set()
+    def close(domain,path):
+        require(domain not in path,"DEPENDENCY_CYCLE")
+        e=entries[targets[domain]]
+        for dep in e["dependencies"]:
+            dd=dep["domain"]; dv=dep["required_version"]; accepted=dependency_versions(dep)
+            if dd in targets:
+                require(entries[targets[dd]]["manifest_version"] in accepted,"DEPENDENCY_CONFLICT")
+                close(dd,path+[domain])
+            elif baseline_id(installed.get(dd,{})) in {dd+"@"+v for v in accepted}:
+                if is_local_baseline(installed[dd]):local_dependencies.add(dd)
+                continue
+            else:
+                candidates=[ident for ident in choices.get(dd,[]) if entries[ident]["manifest_version"] in accepted]
+                require(len(candidates)==1,"DEPENDENCY_UNAVAILABLE")
+                targets[dd]=candidates[0];close(dd,path+[domain])
+    for d in list(targets): close(d,[])
+    controlled=[ident for ident in targets.values() if entries[ident].get("first_install") or entries[ident].get("unconfigured_install")]
+    if controlled:
+        require(explicitly_selected and set(targets.values())==set(selected),"FIRST_INSTALL_SINGLE_ONLY")
+    drift_targets=[ident for ident in targets.values() if is_local_baseline(installed.get(entries[ident]["domain"],{}))]
+    if drift_targets or local_dependencies:
+        require(explicitly_selected and set(targets.values())==set(selected),"LOCAL_BASELINE_SINGLE_ONLY")
+    # Retain dependency constraints of installed consumers not being changed.
+    for domain,row in installed.items():
+        if domain in targets or baseline_id(row) is None: continue
+        e=entries.get(baseline_id(row))
+        if not e: continue
+        for dep in e["dependencies"]:
+            if dep["domain"] in targets:
+                require(entries[targets[dep["domain"]]]["manifest_version"] in dependency_versions(dep),"INSTALLED_CONSUMER_DEPENDENCY_CONFLICT")
+    ordered=[]; done=set()
+    def visit(domain):
+        if domain in done:return
+        for dep in entries[targets[domain]]["dependencies"]:
+            if dep["domain"] in targets: visit(dep["domain"])
+        done.add(domain);ordered.append(targets[domain])
+    for d in sorted(targets,key=lambda d:(entries[targets[d]].get("install_order",0),d)):visit(d)
+    return ordered

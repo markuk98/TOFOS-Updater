@@ -1,0 +1,80 @@
+# V1.16 — 28 December 2026
+
+- Standalone Home Assistant App Store distribution. Private catalogue source remains configured at runtime. No house-specific repository default, token or catalogue is bundled. Existing transaction and file verification features unchanged. One-time local App migration is documented.
+
+# V1.15 — 28 December 2026
+
+- Explicit selected batches of first-time, local-baseline and unconfigured releases; exact dependency version alternatives; one restart and whole batch rollback. Update All excludes unqualified releases.
+
+# V1.14 — 28 December 2026
+
+- Individual file-only install of absent/unconfigured CCs; exact original absence or local backup rollback. Status restart shortcut, pending cards near top, second explicit HA restart dialog.
+
+# V1.13 — 28 December 2026
+
+- Report actual/expected local hashes and sizes for the same registered installed version in App logs, per-component details and Live output. Read-only Sync; unchanged update/rollback gates.
+
+# V1.12 — 28 December 2026
+
+- Permit individual updates from uniquely identified manually installed versions, with visible file differences, fresh runtime verification, and exact actual local folder backup/rollback. Unverified drift never enters Update All.
+
+# V1.11 — 28 December 2026
+
+- Explicitly authorized individual first installations through ordinary update controls; no batch selection, exact Core and rollback-safe no-config-entry check.
+
+# V1.10 — 28 December 2026
+
+- Responsive width-based layout: full-width CC cards, version info before actions, touch-friendly controls, compact collapsible status and output on mobile, existing sticky right column on desktop.
+
+# V1.09 — 28 December 2026
+
+- Allow deselection after completed, aborted or rolled-back transactions; retain journal and backups. Reselect affected components before any rollback. Active recovery remains locked. Friendly stale selection and transaction status messages.
+
+# V1.08 — 28 December 2026
+
+- Contextual plan review and one exact confirmation under affected CC; restart replaces update after files installed.
+- Shared multi-component review/actions at batch level, no duplicate restart. Sticky side panel remains read-only status and output.
+- Human-readable update eligibility blockers; stable component scroll anchors and expanded details across refresh.
+- Same transaction engine, catalogue and release approvals.
+
+# V1.07 — 28 December 2026
+
+- Remove dedicated canary UI and configuration option; ordinary eligibility for all components, including Canary.
+- Individual Preview update per eligible managed CC; shared exact confirmation and unchanged optional restart.
+- One separately prepared approved inert Canary 1.0.2 release; all others remain staging. Legacy unresolved trial requires previous App recovery.
+
+# V1.06 — 28 December 2026
+
+- Four mutually exclusive inventory sections, sticky HA-style transaction/output panel and affected-component details.
+- Clear Verify release files action; scroll preservation on action and refresh.
+- Opt-in automatic restart; durable pending state, exact restart confirmation, safe cancellation and external activation reconciliation.
+- Production approval rules unchanged; dedicated safe canary remains exact-pinned.
+
+# V1.05 — 28 December 2026
+- Green update arrow and newer releases first; show uncatalogued TOFOS CCs in main list.
+- Managed component checkboxes below release list.
+- Friendly setup descriptions, token links in Documentation, configurable private release sources.
+- Preserve separate source trust, approval and exact canary gates.
+
+# V1.04 — 28 December 2026
+- Dedicated explicit canary-only update/rollback mode, hard-pinned inert source pair.
+- Production Apply must remain disabled during trial. No staging catalogue promotion.
+
+# V1.03 — 28 December 2026
+- Discover all local component manifests; select catalogue domains using saved checkboxes.
+- Display one latest-catalogue row per domain, older releases under details, normalized version labels, and exact-file-match status.
+- Preserve prior rollback domains and known unchecked consumer dependencies. No apply permission changes.
+
+# V1.02 — 28 December 2026
+- Accept HA brand icon@2x.png filenames without weakening traversal or identity checks.
+- Regression against the actual seven-entry catalogue.
+- Create/manage GitHub token links open in a separate tab.
+
+# V1.01 — 28 December 2026
+- Distinguish private repository access, catalogue branch access and catalogue file access; no credentials in diagnostics.
+- Trim accidental token edge whitespace, reject embedded whitespace.
+- Corrected TOFOS farmhouse emblem (not IHD), added Battery Monitor to initial allowlist.
+- No changes to update/backup/restart logic; Apply remains disabled by default.
+
+# V1.00
+Initial private release catalogue, verified download, approved-only update/rollback staging.

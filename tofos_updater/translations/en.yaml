@@ -1,0 +1,37 @@
+configuration:
+  github_token:
+    name: GitHub access token
+    description: "Create a fine-grained token at https://github.com/settings/personal-access-tokens/new or manage it at https://github.com/settings/personal-access-tokens. Select your private repository, Contents read-only and Metadata read-only. Clickable links are in the Documentation tab."
+  github_repository:
+    name: Primary release repository (advanced)
+    description: "GitHub owner/repository, not a URL. Enter your private repository in owner/name format. Token is sent only to the official GitHub API."
+  catalog_ref:
+    name: Release catalogue branch (advanced)
+    description: "The versioned release catalogue branch. Keep tofos-updater-v1-00 unless the repository is deliberately moved."
+  catalogue_path:
+    name: Release catalogue file path (advanced)
+    description: "Repo-relative JSON path containing immutable source commits, file hashes, versions, dependencies and approval status."
+  primary_allow_approved_installs:
+    name: Trust primary source for approved installs
+    description: "Off permits inventory and verified downloads only. Turn on only after live pilot qualification and deliberate approval. This does not enable production Apply or approve staging releases."
+  additional_sources:
+    name: Additional private release repositories (advanced)
+    description: "Optional, up to four additional sources. Use a separate repository-scoped token for each. Duplicate component owners across repositories are refused."
+    fields:
+      repository:
+        name: GitHub owner/repository
+      branch:
+        name: Catalogue branch
+      catalogue_path:
+        name: Catalogue JSON path
+      github_token:
+        name: Repository read-only token
+      allow_approved_installs:
+        name: Trust source for approved installs
+        description: "Leave off until this source is approved; all normal production gates still apply."
+  enable_apply:
+    name: Enable production updates
+    description: "Off is read-only/download verification. Use only for deliberately approved updates. On still requires approved release, exact installed files, verified compatibility, rollback safety and explicit confirmation."
+  startup_timeout_seconds:
+    name: Core startup timeout (seconds)
+    description: "Time allowed for Home Assistant Core to return to normal after an explicitly confirmed restart; no forced restart or retry loop."

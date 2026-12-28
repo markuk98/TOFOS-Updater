@@ -1,0 +1,46 @@
+name: TOFOS Updater
+version: "1.0.16"
+slug: tofos_updater
+description: Discover TOFOS integrations, compare installed versions with private GitHub releases, verify downloads and safely plan updates with backups and rollback.
+url: https://github.com/markuk98/TOFOS-Updater
+arch:
+  - amd64
+stage: experimental
+startup: services
+boot: auto
+init: true
+ingress: true
+ingress_port: 8099
+panel_title: TOFOS Updater
+panel_icon: mdi:package-up
+panel_admin: true
+map:
+  - type: homeassistant_config
+    read_only: false
+    path: /ha_config
+hassio_api: true
+hassio_role: homeassistant
+homeassistant_api: true
+options:
+  github_token: ""
+  github_repository: "example/private-releases"
+  catalog_ref: "tofos-updater-v1-00"
+  catalogue_path: "projects/TOFOS_automations/release_catalog/v1/catalog.json"
+  primary_allow_approved_installs: false
+  additional_sources: []
+  enable_apply: false
+  startup_timeout_seconds: 300
+schema:
+  github_token: password
+  github_repository: str
+  catalog_ref: str
+  catalogue_path: str
+  primary_allow_approved_installs: bool
+  additional_sources:
+    - repository: str
+      branch: str
+      catalogue_path: str
+      github_token: password
+      allow_approved_installs: bool
+  enable_apply: bool
+  startup_timeout_seconds: int(60,900)

@@ -1,0 +1,636 @@
+"""Journalled updater. All paths derived from validated owner IDs, never UI input."""
+from __future__ import annotations
+import contextlib, fcntl, json, os, shutil, time, uuid
+from datetime import datetime,timezone
+from pathlib import Path
+from catalog import *
+from canary import *
+
+TERMINAL={"COMPLETED","ABORTED","ROLLED_BACK","DEGRADED","MANUAL_RECOVERY"}
+def utc():return datetime.now(timezone.utc).isoformat()
+
+def fsync_dir(p):
+    fd=os.open(p,os.O_RDONLY|os.O_DIRECTORY)
+    try:os.fsync(fd)
+    finally:os.close(fd)
+def durable_write(p,b):
+    require(regular_dir(p.parent),"JOURNAL_DIRECTORY_UNSAFE")
+    temp=p.parent/(p.name+".tmp-"+uuid.uuid4().hex)
+    fd=os.open(temp,os.O_WRONLY|os.O_CREAT|os.O_EXCL|os.O_NOFOLLOW,0o600)
+    with os.fdopen(fd,"wb") as f:
+        f.write(b);f.flush();os.fsync(f.fileno())
+    os.replace(temp,p);fsync_dir(p.parent)
+def mkdir_safe(path):
+    if path.exists() or path.is_symlink():require(regular_dir(path),"UNSAFE_DIRECTORY")
+    else:
+        path.mkdir(mode=0o700);fsync_dir(path.parent)
+def fsync_tree(path):
+    for dirname,dirs,files in os.walk(path,topdown=False,followlinks=False):
+        for name in files:
+            fd=os.open(Path(dirname)/name,os.O_RDONLY|os.O_NOFOLLOW)
+            try:os.fsync(fd)
+            finally:os.close(fd)
+        fsync_dir(dirname)
+def rename(a,b):
+    require(not b.exists() and not b.is_symlink(),"RENAME_TARGET_EXISTS")
+    os.rename(a,b);fsync_dir(a.parent)
+    if a.parent!=b.parent:fsync_dir(b.parent)
+def backup_copy(src,dst,expected):
+    require(scan_tree(src)==expected,"ORIGINAL_CHANGED")
+    require(not dst.exists() and not dst.is_symlink(),"BACKUP_EXISTS")
+    shutil.copytree(src,dst,symlinks=True)
+    for dirname,dirs,files in os.walk(src,followlinks=False):
+        rel=Path(dirname).relative_to(src)
+        for name in [""]+files:
+            a=Path(dirname)/name;b=dst/rel/name
+            st=a.lstat();other=b.lstat()
+            require(not a.is_symlink() and not b.is_symlink(),"BACKUP_LINK")
+            if (other.st_uid,other.st_gid)!=(st.st_uid,st.st_gid):os.chown(b,st.st_uid,st.st_gid,follow_symlinks=False)
+            require(stat.S_IMODE(b.lstat().st_mode)==stat.S_IMODE(st.st_mode),"BACKUP_MODE_MISMATCH")
+    require(scan_tree(dst)==expected,"BACKUP_MISMATCH")
+    fsync_tree(dst);fsync_dir(dst.parent)
+
+class Engine:
+    def __init__(self,config,data,github,supervisor,allowed,timeout=300,enable_apply=False,clock=None,sleep=None,hook=None,enable_canary_test=False):
+        self.config=Path(config);self.data=Path(data);self.live=self.config/"custom_components"
+        require(regular_dir(self.config) and regular_dir(self.data),"ROOT_UNSAFE")
+        self.github=github;self.supervisor=supervisor
+        self.selection_path=self.data/"managed_domains.json"
+        self.allowed=set(valid_domain(x) for x in allowed)
+        if self.selection_path.exists() or self.selection_path.is_symlink():
+            require(not self.selection_path.is_symlink() and self.selection_path.is_file() and self.selection_path.stat().st_size<=16384,"MANAGED_DOMAINS_INVALID")
+            raw=read_json(self.selection_path.read_bytes())
+            require(isinstance(raw,dict) and raw.get("schema")==1,"MANAGED_DOMAINS_INVALID")
+            selected=raw.get("domains")
+            require(isinstance(selected,list) and len(selected)<=100 and all(isinstance(x,str) for x in selected) and len(selected)==len(set(selected)),"MANAGED_DOMAINS_INVALID")
+            self.allowed=set(valid_domain(x) for x in selected)
+        self.timeout=timeout;self.enable_apply=enable_apply;self.enable_canary_test=enable_canary_test;self.clock=clock or time.monotonic;self.sleep=sleep or time.sleep;self.hook=hook or (lambda *_:None)
+        self.active=self.data/"active.json";self.trans=self.data/"transactions"
+        self.work=self.config/".tofos_updater"
+        mkdir_safe(self.trans)
+        self.entries={};self.catalogue=None;self.core=None;self.health_state="UNKNOWN";self.installed={};self.discovered={}
+    @contextlib.contextmanager
+    def lock(self):
+        fd=os.open(self.data/"transaction.lock",os.O_CREAT|os.O_RDWR|os.O_NOFOLLOW,0o600)
+        try:
+            try:fcntl.flock(fd,fcntl.LOCK_EX|fcntl.LOCK_NB)
+            except BlockingIOError:raise Rejected("TRANSACTION_BUSY")
+            yield
+        finally:os.close(fd)
+    def sync(self):
+        sha,digest,raw=self.github.sync()
+        entries=self.github.validated(raw,self.allowed) if hasattr(self.github,"validated") else validate_catalog(raw,self.allowed)
+        self.entries=entries;self.catalogue={"commit":sha,"digest":digest}
+        self.core=self.supervisor.core_version(); self.health_state,_=self.supervisor.health()
+        self.refresh_inventory()
+        self.log_inventory_differences()
+        return self.view()
+    def log_inventory_differences(self):
+        # Operator diagnostics are filenames, lengths and hashes only; no local
+        # contents, credential values, config or HTTP request/response logging.
+        for domain in sorted(self.allowed):
+            row=self.installed.get(domain,{})
+            for entry in row.get("file_mismatches",[]):
+                print("TOFOS Updater file comparison: "+json.dumps({"domain":domain,"comparison_version":row["comparison_version"],"source_commit":row["comparison_commit"],**entry},ensure_ascii=True),flush=True)
+            if row.get("state")=="UNSAFE_OR_INVALID" or row.get("state")=="DRIFT_OR_UNKNOWN" and not row.get("version_match_id"):
+                print("TOFOS Updater inventory: "+json.dumps({"domain":domain,"state":row["state"],"installed_version":row.get("installed_version"),"reason":row.get("inventory_error","No unique registered version")},ensure_ascii=True),flush=True)
+    def catalogue_domains(self):
+        return {e["domain"] for e in self.entries.values()}
+    def selectable_domains(self):
+        return {e["domain"] for e in self.entries.values() if e["status"]!="withdrawn"}
+    def refresh_inventory(self):
+        self.discovered=discover_components(self.live)
+        # Inspect all known catalogue domains, including unchecked installed consumers,
+        # so their dependency constraints cannot disappear when unchecked.
+        self.installed=inventory(self.entries,self.live,self.allowed|self.catalogue_domains())
+    def set_managed_domains(self,selected,catalogue_digest,selection_digest):
+        with self.lock():
+            require(self.catalogue is not None and catalogue_digest==self.catalogue["digest"] and selection_digest==hash_bytes(canonical(sorted(self.allowed))),"STALE_CATALOGUE_SELECTION")
+            require(isinstance(selected,list) and len(selected)<=100 and all(isinstance(x,str) for x in selected) and len(selected)==len(set(selected)),"MANAGED_DOMAINS_INVALID")
+            chosen=set(valid_domain(x) for x in selected)
+            require(chosen<=self.selectable_domains(),"DOMAIN_NOT_IN_CATALOGUE")
+            self._check_clear()
+            # A cleared transaction is history, not an ongoing management grant.
+            # Completed rollback remains available after explicitly reselecting its owners.
+            entries={ident:dict(e,not_allowed=e["domain"] not in chosen) for ident,e in self.entries.items()}
+            discovered=discover_components(self.live)
+            installed=inventory(entries,self.live,chosen|self.catalogue_domains())
+            durable_write(self.selection_path,canonical({"schema":1,"domains":sorted(chosen)}))
+            self.allowed=chosen
+            self.entries=entries;self.discovered=discovered;self.installed=installed
+            return self.view()
+    def view(self):
+        rows=[]
+        for ident,e in sorted(self.entries.items(),key=lambda x:(x[1]["domain"],x[1]["install_order"])):
+            inst=self.installed.get(e["domain"],{})
+            disk_version=inst.get("installed_version") or self.discovered.get(e["domain"],{}).get("version")
+            rows.append({"id":ident,"domain":e["domain"],"name":e["name"],"version":e["manifest_version"],"label":e["release_label"],
+                         "status":e["status"],"source_repository":e.get("source_repo",REPO),"installed":disk_version,"installed_label":version_label(disk_version),"available_label":version_label(e["manifest_version"]),"relationship":version_relation(disk_version,e["manifest_version"],inst.get("match_id")==ident),"local_state":inst.get("state"),"reasons":eligible(e,inst,self.core),"notes":e["notes"],"first_install":e.get("first_install"),"unconfigured_install":e.get("unconfigured_install"),"local_baseline":is_local_baseline(inst),"local_differences":inst.get("local_differences"),"file_mismatches":inst.get("file_mismatches",[]),"comparison_version":inst.get("comparison_version"),"comparison_commit":inst.get("comparison_commit"),"inventory_error":inst.get("inventory_error"),"local_dependencies":[dep["domain"] for dep in e["dependencies"] if is_local_baseline(self.installed.get(dep["domain"],{}))]})
+        catalogued=self.catalogue_domains()
+        discovered=[{"domain":d,**r,"ownership":"TOFOS catalogue" if d in catalogued else "TOFOS catalogue gap" if DOMAIN.fullmatch(d) else "External / unmanaged"} for d,r in sorted(self.discovered.items())]
+        reports=[{"domain":d,"installed_version":r.get("installed_version"),"comparison_version":r.get("comparison_version"),"comparison_commit":r.get("comparison_commit"),"mismatches":r.get("file_mismatches",[]),"state":r["state"],"error":r.get("inventory_error")} for d,r in sorted(self.installed.items()) if d in self.allowed and r["state"] in ("DRIFT_OR_UNKNOWN","UNSAFE_OR_INVALID")]
+        return {"file_reports":reports,"catalogue":self.catalogue,"core_version":self.core,"core_health":self.health_state,"apply_enabled":self.enable_apply,
+                "releases":rows,"canary_enabled":self.enable_canary_test and not self.enable_apply,"discovered":discovered,"managed_domains":sorted(self.allowed),"selection_digest":hash_bytes(canonical(sorted(self.allowed))),"selectable_domains":sorted(self.selectable_domains()),"journal":self.public_journal()}
+    def read(self):
+        if not self.active.exists() and not self.active.is_symlink():return None
+        require(self.active.is_file() and not self.active.is_symlink(),"JOURNAL_UNSAFE")
+        require(self.active.stat().st_size<=16*1024*1024,"JOURNAL_TOO_LARGE")
+        j=read_json(self.active.read_bytes())
+        require(isinstance(j,dict) and j.get("schema")==1 and isinstance(j.get("id"),str) and re.fullmatch(r"[0-9a-f]{32}",j["id"]), "JOURNAL_INVALID")
+        require(isinstance(j.get("owners"),list) and len(j["owners"])<=50,"JOURNAL_INVALID")
+        seen=set()
+        for o in j["owners"]:
+            d=valid_domain(o.get("domain"));require(d not in seen and (d in self.allowed or j.get("phase") in {"COMPLETED","ABORTED","ROLLED_BACK"}),"JOURNAL_DOMAIN_INVALID");seen.add(d)
+            require(isinstance(o.get("target_identity"),dict) and (isinstance(o.get("original"),dict) and not o.get("original_absent") or o.get("original") is None and o.get("original_absent") is True and bool(o.get("unconfigured_install"))),"JOURNAL_OWNER_INVALID")
+        return j
+    def public_journal(self):
+        try:j=self.read()
+        except Exception:return {"phase":"MANUAL_RECOVERY","detail":"JOURNAL_INVALID"}
+        if j is None:return None
+        return {k:j.get(k) for k in ("id","phase","detail","updated","events","versions","rollback_probes","trial","auto_restart","pending_since","restarts")}
+    def _write(self,j,phase,detail):
+        j["phase"]=phase;j["detail"]=detail;j["updated"]=utc()
+        j.setdefault("events",[]).append({"utc":j["updated"],"phase":phase,"detail":detail})
+        durable_write(self.active,canonical(j))
+        tx=self.trans/j["id"]
+        mkdir_safe(tx);durable_write(tx/"journal.json",canonical(j))
+        self.hook(phase,j)
+    def _check_clear(self):
+        j=self.read()
+        # A degraded or manual-recovery transaction must be deliberately resolved
+        # outside the app, never overwritten by another plan.
+        require(j is None or j["phase"] in {"COMPLETED","ABORTED","ROLLED_BACK"},"PREVIOUS_TRANSACTION_REQUIRES_REVIEW")
+        require(j is None or j.get("trial")!="CANARY" or self.enable_canary_test or j["phase"] in {"ABORTED","ROLLED_BACK"},"LEGACY_TRIAL_REQUIRES_V106_RECOVERY")
+    def _check_first_install(self,owners):
+        domains={o["domain"] for o in owners if o.get("first_install") or o.get("unconfigured_install")}
+        if not domains:return
+        # Only inspect domain presence in HA's local config-entry registry. Never
+        # copy entries, credentials, config data or their values into the journal.
+        registry=self.config/".storage"/"core.config_entries"
+        try:
+            require(regular_dir(registry.parent),"CONFIG_ENTRY_REGISTRY_UNAVAILABLE")
+            fd=os.open(registry,os.O_RDONLY|os.O_NOFOLLOW)
+            try:
+                before=os.fstat(fd)
+                require(stat.S_ISREG(before.st_mode) and before.st_size<=16*1024*1024,"CONFIG_ENTRY_REGISTRY_UNAVAILABLE")
+                with os.fdopen(fd,"rb",closefd=False) as f:raw=f.read(16*1024*1024+1)
+                after=os.fstat(fd)
+                require(len(raw)==before.st_size==after.st_size and before.st_mtime_ns==after.st_mtime_ns and registry.stat().st_ino==before.st_ino,"CONFIG_ENTRY_REGISTRY_UNAVAILABLE")
+            finally:os.close(fd)
+            data=read_json(raw);rows=data["data"]["entries"]
+            require(isinstance(rows,list) and all(isinstance(r,dict) and isinstance(r.get("domain"),str) for r in rows),"CONFIG_ENTRY_REGISTRY_UNAVAILABLE")
+        except (OSError,ValueError,KeyError,TypeError):raise Rejected("CONFIG_ENTRY_REGISTRY_UNAVAILABLE") from None
+        require(not any(r["domain"] in domains for r in rows),"FIRST_INSTALL_CONFIG_ENTRY_EXISTS")
+    def _check_unconfigured(self,owners,config):
+        inactive=[o for o in owners if o.get("unconfigured_install")]
+        if not inactive:return
+        self._check_first_install(inactive)
+        require(isinstance(config,dict) and isinstance(config.get("components"),list),"CORE_COMPONENT_LIST_UNAVAILABLE")
+        loaded=set(config["components"])
+        for o in inactive:
+            require(o["domain"] not in loaded,"UNCONFIGURED_DOMAIN_ALREADY_LOADED:"+o["domain"])
+            require(set(o["unconfigured_install"]["required_loaded_domains"])<=loaded,"UNCONFIGURED_REQUIRED_INTEGRATION_NOT_LOADED:"+o["domain"])
+    def _check_unconfigured_running(self,owners):
+        if not any(o.get("unconfigured_install") for o in owners):return
+        state,config=self.supervisor.health()
+        require(state=="RUNNING" and self.supervisor.migration() is False,"CORE_NOT_READY_OR_MIGRATION")
+        self._check_unconfigured(owners,config)
+    def _probe_owner(self,o,cfg,target,boundary=None):
+        if o.get("unconfigured_install"):
+            try:
+                self._check_unconfigured([o],cfg)
+                if target:
+                    require(code_identity(scan_tree(self.live/o["domain"]))==o["target_identity"],"INSTALL_READBACK_MISMATCH")
+                    return "UNCONFIGURED_FILES_VERIFIED"
+                require(scan_tree(self.live/o["domain"])==o["original"],"RESTORE_READBACK_MISMATCH")
+                return "UNCONFIGURED_ORIGINAL_VERIFIED"
+            except (Rejected,OSError):return "UNCONFIGURED_NOT_VERIFIED"
+        return self.supervisor.runtime_probe(o["target_probe"] if target else o["original_probe"],cfg,boundary)
+    def preview(self,selected=None,canary=False,auto_restart=True):
+        require(type(auto_restart) is bool,"RESTART_POLICY_INVALID")
+        require(self.catalogue is not None,"SYNC_REQUIRED")
+        self._check_clear()
+        inst=inventory(self.entries,self.live,self.allowed|self.catalogue_domains())
+        core=self.supervisor.core_version()
+        if canary:
+            require(self.enable_canary_test and not self.enable_apply,"CANARY_MODE_DISABLED")
+            require(core==CANARY_CORE,"CANARY_CORE_VERSION_NOT_TARGET")
+            require(selected is None or selected==[CANARY_TARGET],"CANARY_SCOPE_INVALID")
+            base=check_canary_entry(self.entries.get(CANARY_BASE),CANARY_BASE)
+            check_canary_entry(self.entries.get(CANARY_TARGET),CANARY_TARGET)
+            require(inst.get(CANARY_DOMAIN,{}).get("match_id")==CANARY_BASE,"CANARY_BASELINE_NOT_EXACT")
+            state,config=self.supervisor.health()
+            require(state=="RUNNING" and self.supervisor.migration() is False,"CORE_NOT_READY_OR_MIGRATION")
+            require(self.supervisor.runtime_probe(base,config)=="LOADED_VERSION_VERIFIED","CANARY_BASELINE_RUNTIME_NOT_VERIFIED")
+            ids=[CANARY_TARGET]
+        else:
+            ids=build_plan(self.entries,inst,core,selected)
+        controlled=[self.entries[i] for i in ids if self.entries[i].get("first_install") or self.entries[i].get("unconfigured_install")]
+        if controlled:
+            require(not auto_restart,"FIRST_INSTALL_EXPLICIT_RESTART_REQUIRED")
+            self._check_first_install(controlled)
+            self._check_unconfigured_running(controlled)
+        for ident in ids:
+            e=self.entries[ident];d=e["domain"];row=inst[d]
+            if is_local_baseline(row):
+                require(not auto_restart,"LOCAL_BASELINE_EXPLICIT_RESTART_REQUIRED")
+                state,config=self.supervisor.health()
+                require(state=="RUNNING" and (e.get("unconfigured_install") or self.supervisor.runtime_probe(self.entries[baseline_id(row)],config)=="LOADED_VERSION_VERIFIED"),"ORIGINAL_RUNTIME_NOT_VERIFIED:"+d)
+            for dep in e["dependencies"]:
+                if any(self.entries[i]["domain"]==dep["domain"] for i in ids):continue
+                rd=inst.get(dep["domain"],{})
+                if is_local_baseline(rd):
+                    require(not auto_restart,"LOCAL_BASELINE_EXPLICIT_RESTART_REQUIRED")
+                    state,config=self.supervisor.health()
+                    base=self.entries[baseline_id(rd)]
+                    require(state=="RUNNING" and dep["domain"] in config.get("components",[]),"DEPENDENCY_RUNTIME_NOT_VERIFIED:"+dep["domain"])
+                    if base.get("runtime_entity"):require(self.supervisor.runtime_probe(base,config)=="LOADED_VERSION_VERIFIED","DEPENDENCY_RUNTIME_NOT_VERIFIED:"+dep["domain"])
+        versions=[{"domain":self.entries[i]["domain"],"from":inst[self.entries[i]["domain"]]["installed_version"],"to":self.entries[i]["manifest_version"],
+                   "source_commit":self.entries[i]["source_commit"],"source_repository":self.entries[i].get("source_repo",REPO),"source_root":self.entries[i]["source_root"],
+                   "file_count":len(self.entries[i]["files"]),
+                   **({"first_install":self.entries[i]["first_install"]} if self.entries[i].get("first_install") else {}),
+                   **({"unconfigured_install":self.entries[i]["unconfigured_install"],"original_absent":inst[self.entries[i]["domain"]]["state"]=="ABSENT"} if self.entries[i].get("unconfigured_install") else {}),
+                   **({"local_baseline":"Known installed version; exact local files backed up","local_differences":inst[self.entries[i]["domain"]]["local_differences"],"file_mismatches":inst[self.entries[i]["domain"]]["file_mismatches"],"comparison_version":inst[self.entries[i]["domain"]]["comparison_version"],"comparison_commit":inst[self.entries[i]["domain"]]["comparison_commit"]} if is_local_baseline(inst[self.entries[i]["domain"]]) else {}),
+                   **({"local_dependencies":[{"domain":dep["domain"],"version":self.entries[baseline_id(inst[dep["domain"]])]["manifest_version"]} for dep in self.entries[i]["dependencies"] if is_local_baseline(inst.get(dep["domain"],{})) and not any(self.entries[k]["domain"]==dep["domain"] for k in ids)]} if any(is_local_baseline(inst.get(dep["domain"],{})) and not any(self.entries[k]["domain"]==dep["domain"] for k in ids) for dep in self.entries[i]["dependencies"]) else {}),
+                   "removed":sorted(set(scan_tree(self.live/self.entries[i]["domain"]) or {})-set(self.entries[i]["files"]))} for i in ids]
+        # Fingerprint every known catalogue domain, not merely selected dependants.
+        plan={"catalogue":dict(self.catalogue),"core":core,"ids":ids,"installed":inst,"managed_domains":sorted(self.allowed),"versions":versions,"auto_restart":auto_restart}
+        if canary:plan["trial"]="CANARY"
+        return dict(plan,plan_hash=hash_bytes(canonical(plan)))
+    def download_only(self,ident):
+        require(self.catalogue is not None,"SYNC_REQUIRED")
+        require(ident in self.entries,"UNKNOWN_RELEASE")
+        e=self.entries[ident];require(not e.get("not_allowed") and e["status"]!="withdrawn","RELEASE_NOT_ELIGIBLE")
+        with self.lock():
+            self._check_clear()
+            root=self.data/"downloads";mkdir_safe(root)
+            # Unique directory, never overwrites previous verified file set.
+            require(shutil.disk_usage(self.data).free>sum(r["size"] for r in e["files"].values())+32*1024*1024,"INSUFFICIENT_DISK")
+            folder=root/(uuid.uuid4().hex);mkdir_safe(folder)
+            self._download(e,folder)
+            return {"id":ident,"status":"VERIFIED_DOWNLOAD_ONLY","files":len(e["files"]),"source_commit":e["source_commit"]}
+    def _download(self,e,folder):
+        self.github.verify_release_tree(e)
+        for p,r in sorted(e["files"].items()):
+            data=self.github.fetch(e,p);verify_file(data,r)
+            target=folder.joinpath(*path_parts(p))
+            parent=folder
+            for part in path_parts(p)[:-1]:
+                parent=parent/part;mkdir_safe(parent)
+            require(not target.exists() and not target.is_symlink(),"STAGE_FILE_EXISTS")
+            fd=os.open(target,os.O_WRONLY|os.O_CREAT|os.O_EXCL|os.O_NOFOLLOW,0o644)
+            with os.fdopen(fd,"wb") as f:
+                f.write(data);f.flush();os.fsync(f.fileno())
+            fsync_dir(target.parent)
+        require(match_release(scan_tree(folder),e),"STAGED_TREE_MISMATCH")
+        verify_manifest(folder,e);fsync_tree(folder)
+    def apply(self,plan_hash,selected,canary=False,auto_restart=True):
+        require(type(auto_restart) is bool,"RESTART_POLICY_INVALID")
+        with self.lock():
+            if canary:require(self.enable_canary_test and not self.enable_apply,"CANARY_MODE_DISABLED")
+            else:require(self.enable_apply,"APPLY_DISABLED")
+            self._check_clear()
+            # Re-fetch current catalogue and exact local tree after approval, not stale data.
+            self.sync()
+            plan=self.preview(selected,canary=canary,auto_restart=auto_restart)
+            require(plan_hash==plan["plan_hash"] and bool(plan["ids"]),"STALE_OR_EMPTY_PLAN")
+            state,config=self.supervisor.health()
+            require(state=="RUNNING" and self.supervisor.migration() is False,"CORE_NOT_READY_OR_MIGRATION")
+            owners=[]
+            # No apply to an already unhealthy selected owner.
+            for ident in plan["ids"]:
+                e=self.entries[ident];d=e["domain"]
+                base=self.entries.get(baseline_id(plan["installed"][d]),{})
+                if e.get("unconfigured_install"):self._check_unconfigured([e],config)
+                else:require(self.supervisor.runtime_probe(base,config)=="LOADED_VERSION_VERIFIED","ORIGINAL_RUNTIME_NOT_VERIFIED:"+d)
+                tree=scan_tree(self.live/d)
+                require(fingerprint(tree)==plan["installed"][d]["fingerprint"],"ORIGINAL_CHANGED")
+                require(tree is not None or e.get("unconfigured_install") and e["unconfigured_install"]["allow_absent"],"ORIGINAL_CHANGED")
+                owners.append({"domain":d,"original":tree,"target_identity":release_identity(e),"release_id":ident,**({"first_install":e["first_install"]} if e.get("first_install") else {}),**({"unconfigured_install":e["unconfigured_install"],"original_absent":tree is None} if e.get("unconfigured_install") else {}),"target_probe":{k:e.get(k) for k in ("domain","runtime_entity","runtime_version","runtime_states","read_only_probe")},"original_probe":{k:base.get(k) for k in ("domain","runtime_entity","runtime_version","runtime_states","read_only_probe")}})
+            j={"schema":1,"id":uuid.uuid4().hex,"plan_hash":plan_hash,"catalogue":plan["catalogue"],"core":plan["core"],
+               "owners":owners,"versions":plan["versions"],"restarts":0,"events":[],"created":utc(),"auto_restart":auto_restart}
+            if canary:j["trial"]="CANARY";require(canary_journal(j),"CANARY_JOURNAL_SCOPE_INVALID")
+            work=self.work/j["id"];private=self.trans/j["id"]
+            self._write(j,"PREPARING","Downloading and backing up all selected components")
+            try:
+                mkdir_safe(self.work);mkdir_safe(work)
+                for name in ("new","old","quarantine","restore"):mkdir_safe(work/name)
+                mkdir_safe(private/"backup")
+                needed=sum(sum(x["size"] for x in (o["original"] or {}).values())+sum(x["size"] for x in o["target_identity"].values()) for o in owners)
+                # Explicit reserve for journal/rollback; worst case same mount counted conservatively.
+                require(shutil.disk_usage(self.config).free>needed*2+32*1024*1024 and shutil.disk_usage(self.data).free>needed+32*1024*1024,"INSUFFICIENT_DISK")
+                require(work.stat().st_dev==self.live.stat().st_dev,"STAGING_FILESYSTEM_MISMATCH")
+                for o in owners:
+                    d=o["domain"];stage=work/"new"/d;mkdir_safe(stage)
+                    self._download(self.entries[o["release_id"]],stage)
+                    rootstat=(self.live if o.get("original_absent") else self.live/d).lstat()
+                    for dirname,dirs,files in os.walk(stage):
+                        for name in [""]+files:
+                            path=Path(dirname)/name; st=path.lstat()
+                            if (st.st_uid,st.st_gid)!=(rootstat.st_uid,rootstat.st_gid):
+                                os.chown(path,rootstat.st_uid,rootstat.st_gid,follow_symlinks=False)
+                            if name=="":os.chmod(path,stat.S_IMODE(rootstat.st_mode))
+                    fsync_tree(stage)
+                    if not o.get("original_absent"):backup_copy(self.live/d,private/"backup"/d,o["original"])
+                    else:require(scan_tree(self.live/d) is None,"ORIGINAL_CHANGED")
+                self._write(j,"PREPARED","All downloads and exact backups verified")
+                # Recheck whole state beforehand; no other catalogue path or config touched.
+                for o in owners:require(scan_tree(self.live/o["domain"])==o["original"],"ORIGINAL_CHANGED")
+                require(self.supervisor.health()[0]=="RUNNING" and self.supervisor.migration() is False,"CORE_NOT_READY_OR_MIGRATION")
+                self._check_first_install(owners)
+                self._check_unconfigured_running(owners)
+                self._write(j,"SWAPPING","Starting component-directory replacement")
+                for o in owners:
+                    d=o["domain"];target=self.live/d
+                    require(scan_tree(target)==o["original"],"ORIGINAL_CHANGED")
+                    require(code_identity(scan_tree(work/"new"/d))==o["target_identity"],"STAGE_CHANGED")
+                    if not o.get("original_absent"):
+                        self._write(j,"SWAPPING","Intent: move original "+d)
+                        rename(target,work/"old"/d)
+                        self.hook("AFTER_OLD_RENAME",j)
+                    self._write(j,"SWAPPING","Intent: install "+d)
+                    rename(work/"new"/d,target)
+                    self.hook("AFTER_NEW_RENAME",j)
+                    require(code_identity(scan_tree(target))==o["target_identity"],"INSTALL_READBACK_MISMATCH")
+                self._write(j,"CHECKING","Checking entire HA configuration")
+                checked=self.supervisor.check()
+                if checked!="PASS":
+                    self._restore(j);self._finish_without_restart(j,"Configuration check "+checked)
+                    return self.public_journal()
+                require(self.supervisor.health()[0]=="RUNNING" and self.supervisor.migration() is False,"CORE_NOT_READY_OR_MIGRATION")
+                if auto_restart:
+                    self._request_restart(j)
+                else:
+                    j["pending_since"]=utc()
+                    self._write(j,"RESTART_PENDING","Files installed and configuration passed; awaiting explicit restart")
+                    self._inspect_pending(j)
+            except (Rejected,OSError) as exc:
+                code=str(exc) if isinstance(exc,Rejected) else type(exc).__name__
+                if j["phase"] in {"PREPARING","PREPARED"}:
+                    self._write(j,"ABORTED","No installed files changed: "+code)
+                elif j["phase"] in {"SWAPPING","CHECKING"}:
+                    try:self._restore(j);self._finish_without_restart(j,code)
+                    except (Rejected,OSError):self._write(j,"MANUAL_RECOVERY","Restore not safely verifiable: "+code)
+                else:self._write(j,"MANUAL_RECOVERY","After restart/rollback: "+code)
+            return self.public_journal()
+    def _request_restart(self,j):
+        self._check_first_install(j["owners"])
+        self._check_unconfigured_running(j["owners"])
+        # Record the one authorized attempt before the network call.
+        j["restarts"]=1;j["restart_requested_at"]=utc()
+        self._write(j,"RESTART_REQUESTED","One normal Core restart; no force")
+        outcome=self.supervisor.restart()
+        if outcome=="REFUSED":
+            self._restore(j);self._finish_without_restart(j,"Supervisor refused restart")
+        elif outcome=="ACCEPTED":
+            self._write(j,"RESTART_ACCEPTED","Supervisor accepted restart")
+            self._after_restart(j,allow_auto_rollback=True)
+        else:
+            self._write(j,"RESTART_AMBIGUOUS","Restart outcome uncertain; no duplicate request")
+            self._after_restart(j,allow_auto_rollback=False)
+
+    def _pending_gate(self,j):
+        require(j and j["phase"]=="RESTART_PENDING" and j.get("auto_restart") is False and j.get("restarts")==0 and isinstance(j.get("pending_since"),str),"NO_PENDING_RESTART")
+        if j.get("trial")=="CANARY":
+            require(self.enable_canary_test and not self.enable_apply and canary_journal(j),"CANARY_MODE_DISABLED")
+        else:
+            require(self.enable_apply,"APPLY_DISABLED")
+
+    def _pending_files(self,j):
+        for o in j["owners"]:
+            d=o["domain"]
+            require(code_identity(scan_tree(self.live/d))==o["target_identity"],"PENDING_TARGET_CHANGED:"+d)
+            require(scan_tree(self.trans/j["id"]/"backup"/d)==o["original"],"BACKUP_CORRUPT:"+d)
+
+    def _inspect_pending(self,j):
+        """Reconcile a possible external Core restart. Never issue a restart."""
+        try:
+            self._pending_files(j)
+        except (Rejected,OSError) as exc:
+            self._write(j,"MANUAL_RECOVERY","Pending files or backups changed; "+str(exc));return "REVIEW"
+        state,cfg=self.supervisor.health()
+        if state!="RUNNING" or self.supervisor.migration() is not False:
+            return "WAIT"
+        if cfg.get("version")!=j["core"]:
+            self._write(j,"MANUAL_RECOVERY","Core version changed while restart pending");return "REVIEW"
+        active=[o for o in j["owners"] if not o.get("unconfigured_install")]
+        inactive=[o for o in j["owners"] if o.get("unconfigured_install")]
+        if inactive:
+            try:self._check_unconfigured(inactive,cfg)
+            except Rejected as exc:
+                self._write(j,"MANUAL_RECOVERY","Unconfigured install no longer inactive; "+str(exc));return "REVIEW"
+            if not active:return "ORIGINAL"
+        target={o["domain"]:self.supervisor.runtime_probe(o["target_probe"],cfg,j["pending_since"]) for o in active}
+        original={o["domain"]:self.supervisor.runtime_probe(o["original_probe"],cfg) for o in active}
+        if all(x=="LOADED_VERSION_VERIFIED" for x in target.values()):
+            j["rollback_probes"]={**target,**{o["domain"]:"UNCONFIGURED_FILES_VERIFIED" for o in inactive}}
+            self._write(j,"COMPLETED","Fresh active runtime and inactive files verified after external activation; no updater restart issued" if inactive else "Fresh target runtime verified after external activation; no updater restart issued")
+            return "COMPLETE"
+        if all(x=="LOADED_VERSION_VERIFIED" for x in original.values()):
+            return "ORIGINAL"
+        # Unknown/partial activation is not safe to restart or restore automatically.
+        j["rollback_probes"]=target
+        self._write(j,"MANUAL_RECOVERY","Pending runtime could not be established; inspect before any restart")
+        return "REVIEW"
+
+    def pending_status(self):
+        with self.lock():
+            j=self.read()
+            require(j and j["phase"]=="RESTART_PENDING","NO_PENDING_RESTART")
+            self._inspect_pending(j)
+            return self.public_journal()
+
+    def pending_preview(self,action):
+        require(action in ("restart","cancel"),"PENDING_ACTION_INVALID")
+        j=self.read();self._pending_gate(j);self._pending_files(j)
+        payload={"id":j["id"],"action":action,"versions":j["versions"],"plan_hash_original":j["plan_hash"],"pending_since":j["pending_since"],"files":{o["domain"]:fingerprint(scan_tree(self.live/o["domain"])) for o in j["owners"]}}
+        return dict(payload,plan_hash=hash_bytes(canonical(payload)))
+
+    def _pending_release_gate(self,j):
+        self.sync()
+        for o,v in zip(j["owners"],j["versions"]):
+            e=self.entries.get(o["release_id"])
+            for dep in v.get("local_dependencies",[]):
+                rd=self.installed.get(dep["domain"],{})
+                require(baseline_id(rd)==dep["domain"]+"@"+dep["version"],"DEPENDENCY_CHANGED:"+dep["domain"])
+                state,config=self.supervisor.health();base=self.entries[baseline_id(rd)]
+                require(state=="RUNNING" and dep["domain"] in config.get("components",[]),"DEPENDENCY_RUNTIME_NOT_VERIFIED:"+dep["domain"])
+                if base.get("runtime_entity"):require(self.supervisor.runtime_probe(base,config)=="LOADED_VERSION_VERIFIED","DEPENDENCY_RUNTIME_NOT_VERIFIED:"+dep["domain"])
+            require(isinstance(e,dict) and not e.get("not_allowed") and release_identity(e)==o["target_identity"] and e["source_commit"]==v["source_commit"] and e.get("source_repo",REPO)==v.get("source_repository",REPO),"PENDING_RELEASE_CHANGED")
+            if j.get("trial")=="CANARY":
+                check_canary_entry(e,CANARY_TARGET)
+                check_canary_entry(self.entries.get(CANARY_BASE),CANARY_BASE)
+            elif o.get("unconfigured_install"):
+                require(e.get("unconfigured_install")==o["unconfigured_install"] and e["status"]=="staging" and e.get("source_install_trusted",True) and e.get("rollback_approved") and e["unconfigured_install"]["core"]==j["core"],"PENDING_RELEASE_NOT_APPROVED")
+                self._check_unconfigured_running(j["owners"])
+            elif o.get("first_install"):
+                require(e.get("first_install")==o["first_install"] and e["status"]=="staging" and e.get("source_install_trusted",True) and e.get("rollback_approved") and e["first_install"]["core"]==j["core"],"PENDING_RELEASE_NOT_APPROVED")
+                self._check_first_install(j["owners"])
+            else:
+                require(e["status"]=="approved" and e.get("source_install_trusted",True) and e.get("rollback_approved") and not e.get("manual_activation_required") and not e.get("manual_acceptance_required") and not e.get("manual_prerequisites") and j["core"] in e["ha_compatibility"]["verified_versions"],"PENDING_RELEASE_NOT_APPROVED")
+
+    def pending_action(self,plan_hash,action):
+        with self.lock():
+            j=self.read();self._pending_gate(j)
+            # First reconcile external activation/drift. No restart if already activated.
+            if self._inspect_pending(j)!="ORIGINAL":
+                return self.public_journal()
+            p=self.pending_preview(action)
+            require(p["plan_hash"]==plan_hash,"STALE_PENDING_PLAN")
+            try:
+                if action=="cancel":
+                    self._restore(j);self._finish_without_restart(j,"Operator cancelled pending update")
+                else:
+                    self._pending_release_gate(j)
+                    if self.supervisor.check()!="PASS":
+                        self._write(j,"MANUAL_RECOVERY","Pending configuration check failed or unknown; no restart");return self.public_journal()
+                    if self._inspect_pending(j)!="ORIGINAL":
+                        return self.public_journal()
+                    j["restart_authorized_at"]=utc()
+                    self._request_restart(j)
+            except (Rejected,OSError) as exc:
+                self._write(j,"MANUAL_RECOVERY","Pending action halted; "+str(exc))
+            return self.public_journal()
+
+    def _restore(self,j):
+        self._check_first_install(j["owners"])
+        work=self.work/j["id"];private=self.trans/j["id"]
+        require(regular_dir(work) and regular_dir(private/"backup"),"RESTORE_STORAGE_UNSAFE")
+        # Validate every backup before restoring any owner.
+        for o in j["owners"]:
+            d=o["domain"];require(scan_tree(private/"backup"/d)==o["original"],"BACKUP_CORRUPT")
+            current=scan_tree(self.live/d)
+            if current is None:
+                require(scan_tree(work/"old"/d)==o["original"],"MISSING_TARGET_NOT_ACCOUNTED")
+            elif code_identity(current) not in (code_identity(o["original"]),o["target_identity"]):
+                raise Rejected("EXTERNAL_LOCAL_CHANGE:"+d)
+        self._write(j,"ROLLING_BACK","Restoring verified originals")
+        for o in reversed(j["owners"]):
+            d=o["domain"];target=self.live/d
+            if scan_tree(target)==o["original"]:continue
+            if target.exists():
+                # Do not overwrite removed copies or delete any file; quarantine changed trees.
+                rename(target,work/"quarantine"/(d+"-"+uuid.uuid4().hex))
+                self.hook("AFTER_ROLLBACK_QUARANTINE",j)
+            if o.get("original_absent"):
+                require(scan_tree(target) is None,"RESTORE_READBACK_MISMATCH")
+                continue
+            old=work/"old"/d
+            if scan_tree(old)==o["original"]:
+                rename(old,target)
+            else:
+                dest=work/"restore"/(d+"-"+uuid.uuid4().hex)
+                backup_copy(private/"backup"/d,dest,o["original"]);rename(dest,target)
+            require(scan_tree(target)==o["original"],"RESTORE_READBACK_MISMATCH")
+        self._write(j,"RESTORED","Original absence or exact original bytes and modes restored")
+    def _finish_without_restart(self,j,reason):
+        if self.supervisor.check()=="PASS" and self.supervisor.health()[0]=="RUNNING":
+            self._write(j,"ROLLED_BACK",reason+"; original configuration check passed; no restart issued")
+        else:self._write(j,"MANUAL_RECOVERY",reason+"; original files restored but Core/config not verified")
+    def _wait_core(self):
+        deadline=self.clock()+self.timeout;good=0;failure=0;last="UNKNOWN";lastcfg=None
+        while self.clock()<deadline:
+            state,cfg=self.supervisor.health();last=state;lastcfg=cfg
+            if state=="RUNNING" and self.supervisor.migration() is False:
+                good+=1;failure=0
+                if good>=3:return "RUNNING",cfg
+            elif state=="AUTH_FAILED":return "AUTH_FAILED",None
+            elif state=="RECOVERY" and self.supervisor.migration() is False:return "RECOVERY",cfg
+            elif state=="UNAVAILABLE":good=0;failure+=1
+            else:good=0;failure=0
+            self.sleep(min(5,max(0,deadline-self.clock())))
+        if last=="UNAVAILABLE" and failure>=3:return "UNAVAILABLE",None
+        return "UNKNOWN",lastcfg
+    def _after_restart(self,j,allow_auto_rollback):
+        state,cfg=self._wait_core()
+        if state=="RUNNING":
+            probes={o["domain"]:self._probe_owner(o,cfg,True,j.get("restart_requested_at")) for o in j["owners"]}
+            j["rollback_probes"]=probes
+            disk_ok=all(code_identity(scan_tree(self.live/o["domain"]))==o["target_identity"] for o in j["owners"])
+            if allow_auto_rollback and cfg.get("version")==j["core"] and disk_ok and all(x in ("LOADED_VERSION_VERIFIED","UNCONFIGURED_FILES_VERIFIED") for x in probes.values()):
+                detail="Core ready; unconfigured CC files verified. Setup remains separate; no runtime/actuation acceptance." if all(o.get("unconfigured_install") for o in j["owners"]) else "Core ready; active CC versions and unconfigured CC files verified. Setup remains separate." if any(o.get("unconfigured_install") for o in j["owners"]) else "Core ready; selected runtime versions verified"
+                self._write(j,"COMPLETED",detail)
+            else:self._write(j,"DEGRADED","Core running; one or more versions, restart outcome or files not verified; review")
+            return
+        if allow_auto_rollback and state in ("UNAVAILABLE","RECOVERY"):
+            # Only for an accepted, verified rollback-safe update. If API is available
+            # and reports migration, never force restart/rollback.
+            if self.supervisor.migration() is True:
+                self._write(j,"MANUAL_RECOVERY","Migration reported; no automatic restore/restart");return
+            self._write(j,"ROLLBACK_REQUIRED","Core failed to reach normal ready state")
+            self._restore(j)
+            if self.supervisor.check()!="PASS":
+                self._write(j,"MANUAL_RECOVERY","Original files restored; configuration check not verified");return
+            j["restarts"]=2;j["rollback_restart_at"]=utc();self._write(j,"ROLLBACK_RESTART_REQUESTED","One recovery restart")
+            result=self.supervisor.restart()
+            if result!="ACCEPTED":
+                self._write(j,"MANUAL_RECOVERY","Recovery restart not confirmed; no more restart attempts");return
+            self._write(j,"ROLLBACK_RESTART_ACCEPTED","Recovery restart accepted")
+            self._after_rollback_restart(j)
+            return
+        self._write(j,"MANUAL_RECOVERY","Core readiness or restart result unknown; stop rather than retry")
+    def _after_rollback_restart(self,j):
+        state,cfg=self._wait_core()
+        if state=="RUNNING":
+            probes={o["domain"]:self._probe_owner(o,cfg,False,j.get("rollback_restart_at")) for o in j["owners"]}
+            j["rollback_probes"]=probes
+            if cfg.get("version")==j["core"] and all(x in ("LOADED_VERSION_VERIFIED","UNCONFIGURED_ORIGINAL_VERIFIED") for x in probes.values()):
+                self._write(j,"ROLLED_BACK","Original presence/absence and Core ready verified")
+                return
+        self._write(j,"MANUAL_RECOVERY","Recovery not verified; no further restarts")
+    def recover(self):
+        """Resume only approved durable work; never blindly repeat a restart."""
+        with self.lock():
+            j=self.read()
+            if j is None or j["phase"] in TERMINAL:return self.public_journal()
+            phase=j["phase"]
+            try:
+                if phase in {"PREPARING","PREPARED"}:
+                    self._write(j,"ABORTED","Interrupted before any live swaps; safe stop")
+                elif phase in {"SWAPPING","CHECKING"}:
+                    self._restore(j);self._finish_without_restart(j,"Interrupted before restart")
+                elif phase=="RESTART_PENDING":
+                    self._inspect_pending(j)
+                elif phase=="RESTART_ACCEPTED":
+                    self._after_restart(j,allow_auto_rollback=True)
+                elif phase in {"RESTART_REQUESTED","RESTART_AMBIGUOUS"}:
+                    self._after_restart(j,allow_auto_rollback=False)
+                elif phase in {"ROLLBACK_REQUIRED","ROLLING_BACK","RESTORED"}:
+                    self._restore(j)
+                    self._write(j,"MANUAL_RECOVERY","Original files restored after interruption; inspect Core before manual restart")
+                elif phase=="ROLLBACK_RESTART_ACCEPTED":
+                    self._after_rollback_restart(j)
+                else:self._write(j,"MANUAL_RECOVERY","Ambiguous restart/rollback state; no repeat")
+            except (Rejected,OSError):self._write(j,"MANUAL_RECOVERY","Interrupted transaction requires manual inspection")
+            return self.public_journal()
+    def rollback_preview(self):
+        j=self.read()
+        require(j is not None and j["phase"] in {"COMPLETED","DEGRADED"},"NO_ROLLBACK_AVAILABLE")
+        require({o["domain"] for o in j["owners"]}<=self.allowed,"ROLLBACK_DOMAINS_MUST_BE_SELECTED")
+        self._check_first_install(j["owners"])
+        self._check_unconfigured_running(j["owners"])
+        current={o["domain"]:fingerprint(scan_tree(self.live/o["domain"])) for o in j["owners"]}
+        plan={"id":j["id"],"current":current,"versions":j["versions"],"action":"restore exact previous component set and restart Core once"}
+        return dict(plan,plan_hash=hash_bytes(canonical(plan)))
+    def rollback(self,plan_hash):
+        with self.lock():
+            saved=self.read()
+            if saved and saved.get("trial")=="CANARY":
+                require(self.enable_canary_test and not self.enable_apply and canary_journal(saved),"CANARY_ROLLBACK_MODE_DISABLED")
+            else:require(self.enable_apply,"APPLY_DISABLED")
+            p=self.rollback_preview()
+            require(p["plan_hash"]==plan_hash,"STALE_ROLLBACK_PLAN")
+            j=self.read()
+            require(self.supervisor.health()[0]=="RUNNING" and self.supervisor.migration() is False,"CORE_NOT_READY_OR_MIGRATION")
+            self._write(j,"ROLLBACK_REQUIRED","Operator approved rollback of last component set")
+            try:
+                self._restore(j)
+                if self.supervisor.check()!="PASS":
+                    self._write(j,"MANUAL_RECOVERY","Restored files; configuration check failed or unknown")
+                else:
+                    j["rollback_restart_at"]=utc();j["restarts"]+=1;self._write(j,"ROLLBACK_RESTART_REQUESTED","Operator-approved recovery restart")
+                    if self.supervisor.restart()=="ACCEPTED":
+                        self._write(j,"ROLLBACK_RESTART_ACCEPTED","Recovery restart accepted");self._after_rollback_restart(j)
+                    else:self._write(j,"MANUAL_RECOVERY","Recovery restart not confirmed; no repeat")
+            except (Rejected,OSError):self._write(j,"MANUAL_RECOVERY","Rollback stopped; inspect verified backups")
+            return self.public_journal()
