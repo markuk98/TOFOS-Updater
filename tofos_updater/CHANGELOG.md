@@ -1,3 +1,8 @@
+# V1.17 — 28 December 2026
+
+- Review a degraded transaction after an accepted restart: verify exact installed files, backups, fresh runtime versions, configuration and service registration. Keep installed files explicitly without restarting; functional status remains distinct and visible.
+- No change to rollback or release authorization gates.
+
 # V1.16 — 28 December 2026
 
 - Standalone Home Assistant App Store distribution. Private catalogue source remains configured at runtime. No house-specific repository default, token or catalogue is bundled. Existing transaction and file verification features unchanged. One-time local App migration is documented.

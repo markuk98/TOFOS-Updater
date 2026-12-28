@@ -147,7 +147,7 @@ class Engine:
         try:j=self.read()
         except Exception:return {"phase":"MANUAL_RECOVERY","detail":"JOURNAL_INVALID"}
         if j is None:return None
-        return {k:j.get(k) for k in ("id","phase","detail","updated","events","versions","rollback_probes","trial","auto_restart","pending_since","restarts")}
+        return {k:j.get(k) for k in ("id","phase","detail","updated","events","versions","rollback_probes","trial","auto_restart","pending_since","restarts","functional_acceptance_pending")}
     def _write(self,j,phase,detail):
         j["phase"]=phase;j["detail"]=detail;j["updated"]=utc()
         j.setdefault("events",[]).append({"utc":j["updated"],"phase":phase,"detail":detail})
@@ -603,6 +603,46 @@ class Engine:
                 else:self._write(j,"MANUAL_RECOVERY","Ambiguous restart/rollback state; no repeat")
             except (Rejected,OSError):self._write(j,"MANUAL_RECOVERY","Interrupted transaction requires manual inspection")
             return self.public_journal()
+    def degraded_preview(self):
+        """Verify installed files and post-restart identity, separately from functional health."""
+        j=self.read()
+        require(self.enable_apply,"APPLY_DISABLED")
+        require(j and j["phase"]=="DEGRADED" and j.get("trial")!="CANARY","NO_DEGRADED_REVIEW")
+        require(j.get("restarts")==1 and isinstance(j.get("restart_requested_at"),str)
+                and any(e.get("phase")=="RESTART_ACCEPTED" for e in j.get("events",[]))
+                and not any(e.get("phase") in ("RESTART_AMBIGUOUS","ROLLBACK_REQUIRED","ROLLING_BACK","RESTORED") for e in j.get("events",[])),"RESTART_NOT_VERIFIED")
+        self._pending_files(j)
+        state,cfg=self.supervisor.health()
+        require(state=="RUNNING" and self.supervisor.migration() is False and cfg.get("version")==j["core"],"CORE_NOT_READY_OR_MIGRATION")
+        probes={}
+        for o in j["owners"]:
+            d=o["domain"]
+            if o.get("unconfigured_install"):
+                result=self._probe_owner(o,cfg,True,j["restart_requested_at"])
+            else:
+                result=self.supervisor.runtime_probe(o["target_probe"],cfg,j["restart_requested_at"],review_not_ready=True)
+            require(result in ("LOADED_VERSION_VERIFIED","UNCONFIGURED_FILES_VERIFIED") or result.startswith("LOADED_VERSION_NOT_READY:"),"INSTALLED_RUNTIME_NOT_VERIFIED:"+d+":"+result)
+            probes[d]=result
+        plan={"id":j["id"],"core":j["core"],"versions":j["versions"],"probes":probes,
+              "action":"Keep installed files; no restart; functional issues remain separate",
+              "files":{o["domain"]:o["target_identity"] for o in j["owners"]}}
+        return dict(plan,plan_hash=hash_bytes(canonical(plan)))
+
+    def keep_degraded(self,plan_hash):
+        with self.lock():
+            p=self.degraded_preview()
+            require(p["plan_hash"]==plan_hash,"STALE_DEGRADED_REVIEW")
+            require(self.supervisor.check()=="PASS","CONFIGURATION_NOT_VERIFIED")
+            # Config check may take time; repeat all identity and runtime gates before recording.
+            p=self.degraded_preview()
+            require(p["plan_hash"]==plan_hash,"STALE_DEGRADED_REVIEW")
+            j=self.read()
+            j["rollback_probes"]=p["probes"]
+            j["functional_acceptance_pending"]={d:r for d,r in p["probes"].items() if r.startswith("LOADED_VERSION_NOT_READY:")}
+            detail="Installed files and runtime versions verified; operator kept release; functional acceptance pending" if j["functional_acceptance_pending"] else "Installed files and fresh runtime verified on recheck; no additional restart"
+            self._write(j,"COMPLETED",detail)
+            return self.public_journal()
+
     def rollback_preview(self):
         j=self.read()
         require(j is not None and j["phase"] in {"COMPLETED","DEGRADED"},"NO_ROLLBACK_AVAILABLE")

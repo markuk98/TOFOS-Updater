@@ -17,7 +17,7 @@ class BoundedHTTP:
         self.opener=urllib.request.build_opener(NoRedirect(),urllib.request.ProxyHandler({}))
     def call(self,path,method="GET",body=None,size=8*1024*1024,timeout=None):
         require(path.startswith("/") and not path.startswith("//"),"HTTP_PATH_INVALID")
-        headers={"Authorization":"Bearer "+self.token,"Accept":"application/json","User-Agent":"TOFOS-Updater/1.0.16"}
+        headers={"Authorization":"Bearer "+self.token,"Accept":"application/json","User-Agent":"TOFOS-Updater/1.0.17"}
         if self.base=="https://api.github.com":
             headers["X-GitHub-Api-Version"]="2026-03-10"
             headers["Accept"]="application/vnd.github+json"
@@ -181,7 +181,7 @@ class Supervisor:
         except HTTPFailure as e:
             if e.status in (400,401,403,409,422):return "REFUSED"
             return "AMBIGUOUS"
-    def runtime_probe(self,e,config,not_before=None):
+    def runtime_probe(self,e,config,not_before=None,review_not_ready=False):
         # Read an exact catalogue sensor's version, and component/service registration.
         # No action calls, not a substitute for functional commissioning.
         if e["domain"] not in config.get("components",[]):return "NOT_LOADED"
@@ -189,7 +189,10 @@ class Supervisor:
         if not ent or not e.get("runtime_version"):return "MANUAL"
         try:
             s=self._call("/core/api/states/"+urllib.parse.quote(ent,safe=""),size=512*1024)
-            if s.get("state") not in e.get("runtime_states",[]):return "NOT_READY"
+            state=s.get("state")
+            ready=state in e.get("runtime_states",[])
+            if not ready and not review_not_ready:return "NOT_READY"
+            if not ready and (not isinstance(state,str) or not state or len(state)>100 or state.lower() in ("unknown","unavailable")):return "NOT_READY"
             v=s.get("attributes",{}).get("version")
             if not isinstance(v,str) or version(v)!=version(e["runtime_version"]):return "VERSION_MISMATCH"
             if not_before:
@@ -204,7 +207,7 @@ class Supervisor:
                 domain,service=probe.split(".")
                 rows=self._call("/core/api/services",size=10*1024*1024)
                 if not isinstance(rows,list) or not any(isinstance(x,dict) and x.get("domain")==domain and service in x.get("services",{}) for x in rows):return "SERVICE_MISSING"
-            return "LOADED_VERSION_VERIFIED"
+            return "LOADED_VERSION_VERIFIED" if ready else "LOADED_VERSION_NOT_READY:"+state
         except (HTTPFailure,Rejected):return "NOT_VERIFIED"
     def migration(self):
         try:

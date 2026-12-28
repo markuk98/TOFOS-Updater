@@ -32,3 +32,7 @@ Restart defaults unchecked. Confirm the exact plan, review pending status, and e
 Keep an independent HA backup. Private App data holds the active journal and verified backups; the host configuration mount holds original and quarantined CC directories under `.tofos_updater`. Do not delete these during troubleshooting. If ingress is down, use the App logs and normal HA Supervisor/console recovery tools. Do not overwrite SQL, history, HA configuration entries or MQTT data. No hardware control, arbitrary service execution or HA Core/OS upgrade is in scope.
 
 The App's test suite uses offline Supervisor and catalogue mocks. A real App Store migration, live Supervisor update and rollback are separate acceptance checks.
+
+## Runtime review after restart
+
+If a transaction is DEGRADED, select **Review installed version** beneath the affected component. The updater verifies the exact files, backup, accepted restart, running Core and fresh component version/action registration. Confirm **Keep installed files** to retain that release without another restart. Any functional NOT_READY result stays recorded in the journal and visible until subsequent transactions; it does not mean the component is healthy. An ambiguous restart, missing runtime, stale version, changed files or failed configuration check still requires investigation.

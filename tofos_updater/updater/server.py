@@ -123,6 +123,10 @@ class Controller:
                 ids=params.get("id",[])
                 require(len(ids)==1,"ONE_DOWNLOAD_AT_A_TIME")
                 self.background(lambda:self.engine.download_only(ids[0]));return
+            if action=="preview_keep_degraded":
+                self._invalidate()
+                self.preview={"kind":"keep",**self.engine.degraded_preview()}
+                self.preview_token=secrets.token_urlsafe(32);self.preview_at=time.monotonic();self.message="Review installed version and functional status before keeping files.";return
             if action=="check_pending":
                 self.background(self.engine.pending_status);return
             if action in ("preview_pending_restart","preview_pending_cancel"):
@@ -148,7 +152,8 @@ class Controller:
                 require(self.preview is not None and self.preview_token is not None and len(values)==1 and hmac.compare_digest(values[0],self.preview_token) and time.monotonic()-self.preview_at<300,"PLAN_EXPIRED")
                 p=self.preview
                 self._invalidate()
-                if p["kind"]=="rollback":self.background(lambda:self.engine.rollback(p["plan_hash"]))
+                if p["kind"]=="keep":self.background(lambda:self.engine.keep_degraded(p["plan_hash"]))
+                elif p["kind"]=="rollback":self.background(lambda:self.engine.rollback(p["plan_hash"]))
                 elif p["kind"]=="pending":self.background(lambda:self.engine.pending_action(p["plan_hash"],p["action"]))
                 else:self.background(lambda:self.engine.apply(p["plan_hash"],p["ids"],auto_restart=p["auto_restart"]))
                 return
@@ -167,7 +172,7 @@ class Controller:
                 return '<form method="post" action="">'+csrf+content+'<button '+('class="secondary" ' if secondary else '')+'name="action" value="'+esc(action)+'">'+esc(label)+'</button></form>'
             s=['<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>TOFOS Updater</title><style>',CSS,'</style>']
             if self.running:s.append('<meta http-equiv="refresh" content="4">')
-            s.append('</head><body><main><h1>TOFOS Updater · V1.16</h1><p class="muted">Private, version-pinned custom components</p><div class="layout"><section class="inventory">')
+            s.append('</head><body><main><h1>TOFOS Updater · V1.17</h1><p class="muted">Private, version-pinned custom components</p><div class="layout"><section class="inventory">')
             s.append('<div class="panel"><b>Core:</b> '+esc(v.get("core_version") or "Not checked")+' · '+esc(v.get("core_health"))+'<br><b>Mode:</b> '+('Writes enabled; approved releases only' if v.get("apply_enabled") else '<span class="warn">Read-only / file verification</span>')+'<p class="message">'+esc(self.message)+'</p>')
             if self.running:s.append('<p class="warn">A job is running. You can leave this page. The independent App continues.</p>')
             else:s.append(form("sync","Sync catalogue"))
@@ -228,12 +233,14 @@ class Controller:
                     out+=form("check_pending","Check pending status",secondary=True)
                     if j.get("trial")!="CANARY" and v.get("apply_enabled"):
                         out=form("preview_pending_restart","Restart HA")+form("preview_pending_cancel","Cancel pending update",secondary=True)+out
-                elif rollback_available:out=form("preview_rollback","Preview rollback of last update",secondary=True)
+                elif rollback_available:
+                    if j.get("phase")=="DEGRADED":out=form("preview_keep_degraded","Review installed version",secondary=True)
+                    out+=form("preview_rollback","Preview rollback of last update",secondary=True)
                 return '<div class="cc-action">'+out+'</div>' if out else ""
             def render_review():
                 if not p:return
                 s.append('<div class="panel inline-review" id="exact-plan-review"><h2>Review '+esc(p["kind"])+' plan</h2>')
-                s.append('<pre>'+rowtext({k:p[k] for k in p if k in ("versions","core","plan_hash","action","ids","auto_restart")})+'</pre>')
+                s.append('<pre>'+rowtext({k:p[k] for k in p if k in ("versions","core","plan_hash","action","ids","auto_restart","probes")})+'</pre>')
                 if p["kind"]=="apply":
                     choice=restart_choice.replace('value="yes">','value="yes" checked>') if p["auto_restart"] else restart_choice
                     ids=''.join('<input type="hidden" name="selected" value="'+esc(i)+'">' for i in p["ids"])
@@ -248,10 +255,12 @@ class Controller:
                     else:s.append(form("preview_selected","Review restart choice",choice+ids,True))
                     s.append('<p>'+('Install files and check configuration; use explicit Restart HA. Setup and runtime acceptance remain separate.' if any(x.get("unconfigured_install") for x in p["versions"]) else 'One normal Core restart after configuration check.' if p["auto_restart"] else 'Install files and check configuration, then wait for explicit Restart HA. An external Core restart may activate the new files.')+'</p>')
                 elif p["kind"]=="pending":s.append('<p>'+('Restart HA once after rechecking pending files and configuration.' if p["action"]=="restart" else 'Restore verified original files without a restart if original runtime is still verified.')+'</p>')
+                elif p["kind"]=="keep":s.append('<p class="warn">Keep the verified installed files without another restart. Any NOT_READY status remains a functional issue; this will not claim that the integration is healthy. Exact backups remain intact.</p>')
                 else:s.append('<p>Restore verified backup and request one normal Core restart.</p>')
                 s.append('<p>The bridge, MQTT, SQL data, automations and HA configuration are not changed by this installer.</p>')
                 trial_rollback=p["kind"]=="rollback" and j and j.get("trial")=="CANARY"
                 can_confirm=bool(v.get("apply_enabled") and not trial_rollback and (p["kind"]=="rollback" or p.get("ids")))
+                if p["kind"]=="keep":can_confirm=bool(j and j.get("phase")=="DEGRADED" and v.get("apply_enabled"))
                 if p["kind"]=="pending":can_confirm=bool(j and j.get("trial")!="CANARY" and v.get("apply_enabled"))
                 if can_confirm and p["kind"]=="pending" and p["action"]=="restart":
                     s.append('<dialog open class="restart-confirmation" id="restart-confirmation" aria-labelledby="restart-question"><h2 id="restart-question">Restart Home Assistant now?</h2><p>Home Assistant will briefly go offline. The exact pending files and configuration are checked again before restart.</p>')
@@ -260,7 +269,7 @@ class Controller:
                     s.append('</dialog>')
                 else:
                     if can_confirm:
-                        label="Confirm install" if p["kind"]=="apply" and any(x.get("original_absent") for x in p["versions"]) else "Confirm exact plan"
+                        label="Keep installed files" if p["kind"]=="keep" else "Confirm install" if p["kind"]=="apply" and any(x.get("original_absent") for x in p["versions"]) else "Confirm exact plan"
                         s.append(form("confirm",label,'<input type="hidden" name="confirmation" value="'+esc(self.preview_token)+'">'))
                     s.append(form("cancel","Cancel",secondary=True))
                 s.append('</div>')
@@ -330,6 +339,7 @@ class Controller:
                         if d in str(e.get("detail","")):s.append('<p><small>'+esc(e.get("phase"))+' · '+esc(e.get("detail"))+'</small></p>')
                     probe=(j.get("rollback_probes") or {}).get(d)
                     if probe:s.append('<p>Runtime check: '+esc(probe)+'</p>')
+                    if d in (j.get("functional_acceptance_pending") or {}):s.append('<p class="warn">Files and version verified; functional acceptance pending: '+esc(j["functional_acceptance_pending"][d])+'</p>')
                     s.append('<p class="muted">Shared transaction status and output: see status panel.</p></details>')
                 if p and review_card is None and any(x.get("domain")==d for x in p.get("versions",[])):
                     s.append('<p class="affected"><a href="#exact-plan-review">Review shared update plan</a></p>')
@@ -371,7 +381,8 @@ class Controller:
             phase=(j or {}).get("phase")
             short_status="Job running" if self.running else {"RESTART_PENDING":"Restart pending","MANUAL_RECOVERY":"Recovery required","DEGRADED":"Recovery required","COMPLETED":"Update complete","ROLLED_BACK":"Rolled back","ABORTED":"Update stopped"}.get(phase,"No transaction" if not phase else phase.replace("_"," ").title())
             if phase=="COMPLETED" and any(x.get("unconfigured_install") for x in (j or {}).get("versions",[])):short_status="Files installed · setup separate"
-            status_class="warn" if phase in ("RESTART_PENDING","MANUAL_RECOVERY","DEGRADED") else "good" if phase=="COMPLETED" else "muted"
+            if phase=="COMPLETED" and j.get("functional_acceptance_pending"):short_status="Files kept · functional issue remains"
+            status_class="warn" if (j or {}).get("functional_acceptance_pending") or phase in ("RESTART_PENDING","MANUAL_RECOVERY","DEGRADED") else "good" if phase=="COMPLETED" else "muted"
             s.append('<details class="status-drawer" open><summary class="status-summary">Status and output · <span class="'+status_class+'">'+esc(short_status)+'</span></summary>')
             s.append('<div class="panel"><h2>Last transaction / recovery</h2>')
             if j:
@@ -381,6 +392,8 @@ class Controller:
                     s.append('<p class="restart-banner">Restart pending. Files are installed; running code may still be old. Other updates are blocked.</p>')
                     if not self.running and not p and v.get("apply_enabled") and j.get("trial")!="CANARY":
                         s.append(form("preview_pending_restart_status","Restart HA"))
+                if j.get("phase")=="DEGRADED":s.append('<p class="warn">Review installed version under the affected component before continuing. No further restart is required just to recheck.</p>')
+                if j.get("functional_acceptance_pending"):s.append('<p class="warn">Functional acceptance remains pending: '+esc(j["functional_acceptance_pending"])+'</p>')
                 if j.get("phase")=="MANUAL_RECOVERY":s.append('<p class="warn">Stop. Backups and journal retained. Follow the out-of-band recovery guide; no restart loop.</p>')
             else:s.append('<p>No transaction yet.</p>')
             s.append('</div>')
@@ -438,7 +451,7 @@ class Handler(BaseHTTPRequestHandler):
                 }
                 if action=="manage" and str(exc) in management_help:
                     message=management_help[str(exc)]
-                elif action in ("preview_all","preview_selected","preview_rollback","preview_pending_restart","preview_pending_restart_status","preview_pending_cancel") and str(exc) not in {"CSRF_INVALID","ACTION_INVALID","PLAN_EXPIRED","RESTART_POLICY_INVALID","POST_FIELDS_INVALID"}:
+                elif action in ("preview_all","preview_selected","preview_rollback","preview_pending_restart","preview_pending_restart_status","preview_pending_cancel","preview_keep_degraded") and str(exc) not in {"CSRF_INVALID","ACTION_INVALID","PLAN_EXPIRED","RESTART_POLICY_INVALID","POST_FIELDS_INVALID"}:
                     message={"ROLLBACK_DOMAINS_MUST_BE_SELECTED":"Reselect all affected components in Managed components before reviewing rollback.","FIRST_INSTALL_CONFIG_ENTRY_EXISTS":"A configuration entry exists. Preserve its settings and remove it only after review before attempting this file update or rollback.","CONFIG_ENTRY_REGISTRY_UNAVAILABLE":"Cannot verify the local configuration-entry registry; no file changes are authorised.","FIRST_INSTALL_SINGLE_ONLY":"Select every required first-install component explicitly in the combined plan, not Update All.","FIRST_INSTALL_EXPLICIT_RESTART_REQUIRED":"Review this first installation with an explicit restart.","LOCAL_BASELINE_SINGLE_ONLY":"Explicitly select every component in this local-folder batch.","LOCAL_BASELINE_EXPLICIT_RESTART_REQUIRED":"Review this local-folder update with an explicit restart."}.get(str(exc),str(exc))
                 else:raise
                 with self.server.controller.guard:
