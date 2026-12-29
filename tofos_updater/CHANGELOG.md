@@ -1,3 +1,7 @@
+# V1.24 — staged
+
+Copy reviewed error summaries on desktop/mobile. Clipboard failure provides an honest selectable-text fallback; no logs, tokens or arbitrary exception strings are copied. Blocked/manual-review cards show informational requirement states with exact blocker codes; no bypass. A top-level transaction lock notice explains DEGRADED/pending/recovery and provides existing review actions. Cancel restores the pre-preview card or batch viewport.
+
 # V1.23 — staged
 
 Explain actual observed readiness/version and specific dependency and drift review requirements. No new runtime endpoints or changes to restart rules.

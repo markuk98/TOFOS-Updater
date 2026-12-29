@@ -3,6 +3,7 @@ from __future__ import annotations
 import base64, hashlib, hmac, html, json, os, secrets, threading, time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from datetime import datetime,timezone
 from urllib.parse import parse_qs
 from catalog import *
 from clients import GitHub, GitHubSources, Supervisor
@@ -10,6 +11,146 @@ from transaction import Engine
 
 def esc(value):return html.escape(str(value),quote=True)
 def rowtext(obj):return esc(json.dumps(obj,indent=2,ensure_ascii=True))
+# Only messages emitted by the reviewed V1.23 explanation builders or
+# exact fixed UI refusals qualify. Never copy general exception text or logs.
+_COPY_CONTEXT_CODES={"ORIGINAL_RUNTIME_NOT_VERIFIED","DEPENDENCY_RUNTIME_NOT_VERIFIED","PENDING_DEPENDENCY_RUNTIME_NOT_VERIFIED","SELECTION_NOT_ELIGIBLE","DEPENDENCY_CONFLICT","DEPENDENCY_UNAVAILABLE","FIRST_INSTALL_SINGLE_ONLY","LOCAL_BASELINE_SINGLE_ONLY","INSTALLED_CONSUMER_DEPENDENCY_CONFLICT","FIRST_INSTALL_EXPLICIT_RESTART_REQUIRED","LOCAL_BASELINE_EXPLICIT_RESTART_REQUIRED"}
+_COPY_FIXED_CODES={
+    "ROLLBACK_DOMAINS_MUST_BE_SELECTED":"Reselect all affected components in Managed components before reviewing rollback.",
+    "FIRST_INSTALL_CONFIG_ENTRY_EXISTS":"A configuration entry exists. Preserve its settings and review before attempting the file update or rollback.",
+    "CONFIG_ENTRY_REGISTRY_UNAVAILABLE":"Cannot verify the local configuration-entry registry; no file changes are authorised.",
+    "STALE_CATALOGUE_SELECTION":"The catalogue or managed selection changed. Review the current checkboxes and save again.",
+    "PREVIOUS_TRANSACTION_REQUIRES_REVIEW":"Resolve the current transaction before continuing.",
+    "LEGACY_TRIAL_REQUIRES_V106_RECOVERY":"Finish legacy trial recovery before continuing.",
+    "JOB_BUSY":"An update job is running. Wait for it to finish and review the current selection.",
+    "NO_AUTOMATIC_BATCH_AVAILABLE":"No ordinary automatic batch is eligible. Review component statuses individually.",
+    "STALE_OR_EMPTY_PLAN":"The reviewed plan is stale or empty. Refresh and preview again.",
+}
+_COPY_TX_DETAILS={
+    "Core running; one or more versions, restart outcome or files not verified; review",
+    "Core activation or migration uncertain after configuration review; no restart or restore",
+    "Core version changed while restart pending",
+    "External activation detected during failed/unverified configuration or dependency review; no restart or restore",
+    "Pending runtime could not be established; inspect before any restart",
+    "Pending configuration check failed or unknown; no restart",
+    "Migration reported; no automatic restore/restart",
+    "Original files restored; configuration check not verified",
+    "Recovery restart not confirmed; no more restart attempts",
+    "Core readiness or restart result unknown; stop rather than retry",
+    "Recovery not verified; no further restarts",
+    "Interrupted before any live swaps; safe stop",
+    "Original files restored after interruption; inspect Core before manual restart",
+    "Ambiguous restart/rollback state; no repeat",
+    "Interrupted transaction requires manual inspection",
+    "Restored files; configuration check failed or unknown",
+    "Recovery restart not confirmed; no repeat",
+    "Rollback stopped; inspect verified backups",
+    "JOURNAL_INVALID",
+}
+def _bounded_copy(value):
+    # Refuse oversized/ambiguous controls rather than copying a partial error.
+    return value if isinstance(value,str) and 0<len(value)<=16384 and not any(ord(c)<32 and c not in "\n\t" or 127<=ord(c)<=159 for c in value) else None
+
+def review_copy_text(exc):
+    code=str(exc)
+    if code in _COPY_FIXED_CODES:return _COPY_FIXED_CODES[code]+"\nTechnical reason: "+code
+    tag,sep,owner=code.partition(":")
+    if (tag in _COPY_CONTEXT_CODES and (not sep or DOMAIN.fullmatch(owner))
+            and isinstance(getattr(exc,"explanation",None),str)
+            and exc.explanation.startswith(("Safety block:","Review warning:","Explicit review required"))):
+        return _bounded_copy(explain_rejection(exc))
+    return None
+
+def transaction_copy_text(j):
+    if not isinstance(j,dict) or j.get("phase") not in {"ABORTED","DEGRADED","MANUAL_RECOVERY","RESTART_PENDING"}:return None
+    phase=j["phase"];detail=j.get("detail")
+    if not isinstance(detail,str):return None
+    candidate=detail if detail in _COPY_TX_DETAILS else None
+    # A pending dependency journal may contain contextual explanation from
+    # V1.23. Copy ONLY the exact validated technical reason, never its text.
+    if candidate is None and phase=="RESTART_PENDING" and detail.startswith("Dependency review required; cancel or resolve before restarting; "):
+        code=detail.split("Technical reason: ")[-1] if "Technical reason: " in detail else detail.rsplit("; ",1)[-1]
+        tag,sep,owner=code.partition(":")
+        if tag in {"PENDING_DEPENDENCY_CHANGED","PENDING_DEPENDENCY_RUNTIME_NOT_VERIFIED","PENDING_DEPENDENCY_GRAPH_CHANGED","PENDING_DEPENDENCY_SELECTED_CONFLICT","PENDING_DEPENDENCY_REVERSE_CONFLICT","PENDING_DEPENDENCY_REVERSE_UNPROVEN","PENDING_DEPENDENCY_REVERSE_CHANGED","PENDING_DEPENDENCY_REVERSE_ROLLBACK_CONFLICT","PENDING_DEPENDENCY_LEGACY_REVIEW_REQUIRED","PENDING_DEPENDENCY_CATALOGUE_UNAVAILABLE","PENDING_DEPENDENCY_BASELINE_UNPROVEN","PENDING_DEPENDENCY_TARGET_UNPROVEN","PENDING_DEPENDENCY_REVIEW_INVALID"} and (not sep or DOMAIN.fullmatch(owner)):
+            candidate="Dependency review required; cancel or resolve before restarting.\nTechnical reason: "+code
+    if candidate is None:return None
+    lines=["Transaction status: "+phase,candidate]
+    updated=j.get("updated")
+    if isinstance(updated,str) and len(updated)<=40:
+        try:
+            dt=datetime.fromisoformat(updated.replace("Z","+00:00"))
+            if dt.tzinfo is not None:lines.append("Checked: "+dt.astimezone(timezone.utc).isoformat())
+        except ValueError:pass
+    rows=j.get("versions")
+    if isinstance(rows,list):
+        for row in rows[:50]:
+            if not isinstance(row,dict):continue
+            domain=row.get("domain");before=row.get("from");after=row.get("to")
+            if isinstance(domain,str) and DOMAIN.fullmatch(domain):
+                if all(isinstance(x,str) and len(x)<=32 and VERSION.fullmatch(x) for x in (before,after)):
+                    lines.append(domain+": "+before+" → "+after)
+    return _bounded_copy("\n".join(lines))
+
+def copy_error_html(value):
+    value=_bounded_copy(value)
+    if value is None:return ""
+    return ('<div class="copy-error-control"><button type="button" class="secondary copy-error-button" aria-label="Copy error">Copy error</button>'
+            '<span class="copy-feedback" role="status" aria-live="polite"></span>'
+            '<textarea class="copy-error-text" aria-label="Error text for manual copy" readonly hidden rows="5">'+esc(value)+'</textarea></div>')
+
+def requirements_html(r,individual,excluded,*,apply_enabled,transaction_clear,kind,reason_help):
+    # Status is informational only. Use the *same* existing eligibility and
+    # planner results as the update buttons; no independent eligibility logic.
+    if kind not in {"blocked","review"} or r.get("status")=="withdrawn":return ""
+    if r.get("relationship")!="Newer release available" and r.get("local_state")!="ABSENT":return ""
+    reasons=set(r.get("reasons") or [])
+    rows=[]
+    def group(label,codes,*,action=(),met=None):
+        matched=[code for code in codes if code in reasons]
+        if matched:
+            for code in matched:
+                rows.append(("action" if code in action else "failed",label,reason_help.get(code,code),code))
+        elif met is not None:rows.append(("met",label,met,None))
+    group("Source / managed",["SOURCE_READ_ONLY","DOMAIN_NOT_ALLOWED"],action=("SOURCE_READ_ONLY","DOMAIN_NOT_ALLOWED"),met="Source trusted for installs; CC selected")
+    group("Release approval",["NOT_APPROVED"],met="Files-only/first-install qualification recorded" if r.get("unconfigured_install") or r.get("first_install") else "Catalogue release approved")
+    group("Manual acceptance",["MANUAL_GATE"],action=("MANUAL_GATE",),met=None if r.get("unconfigured_install") or r.get("first_install") else "No catalogue manual gate")
+    group("Rollback qualification",["NOT_ROLLBACK_APPROVED"],met="Catalogue rollback qualification recorded")
+    group("HA compatibility",["HA_VERSION_NOT_VERIFIED"],met="Running HA version listed in catalogue")
+    group("Installed baseline / lineage",["LOCAL_DRIFT_OR_UNKNOWN","LOCAL_VERSION_INVALID","LINEAGE_NOT_APPROVED","DOWNGRADE_OR_SAME","ALREADY_INSTALLED"],met=None if r.get("local_baseline") else "Catalogue baseline accepted (files not yet rechecked)" if r.get("local_state")!="ABSENT" else "Catalogue permits absent baseline")
+    if r.get("local_baseline"):rows.append(("action","Local file baseline","Differences present; review exact comparison and backup",None))
+    if r.get("local_dependencies"):rows.append(("action","Local dependency baseline","Review local differences: "+", ".join(r["local_dependencies"]),None))
+    group("Restart policy",["UNSUPPORTED_NO_RESTART_RELEASE"],met=None if r.get("unconfigured_install") or r.get("first_install") or r.get("local_baseline") or r.get("local_dependencies") else "Catalogue restart policy accepted")
+    if r.get("unconfigured_install") or r.get("first_install") or r.get("local_baseline") or r.get("local_dependencies"):
+        rows.append(("action","Explicit review / restart","Select required CCs, review plan and restart separately","EXPLICIT_REVIEW_REQUIRED" if excluded=="EXPLICIT_REVIEW_REQUIRED" else None))
+    if not apply_enabled:rows.append(("action","Enable installs","Production updates disabled in App Configuration", "APPLY_DISABLED"))
+    if not transaction_clear:rows.append(("action","Previous transaction","Resolve current transaction before continuing","PREVIOUS_TRANSACTION_REQUIRES_REVIEW"))
+    single_reason=individual.get("reason")
+    # This is a cached catalogue-only dry plan. Even success is not a running
+    # dependency probe; when not evaluated, explicitly leave it unchecked.
+    if single_reason:
+        action_codes={"FIRST_INSTALL_SINGLE_ONLY","LOCAL_BASELINE_SINGLE_ONLY","AUTOMATIC_DEPENDENCY_REQUIRES_EXPLICIT_REVIEW"}
+        rows.append(("action" if single_reason in action_codes else "failed","Dependency / selection plan",individual.get("explanation") or reason_help.get(single_reason,single_reason),single_reason))
+    elif individual.get("ids"):rows.append(("met","Dependency plan","Cached catalogue plan compatible; runtime not checked",None))
+    else:rows.append(("unknown","Dependency plan","Not evaluated; resolve catalogue requirements first",None))
+    if excluded and excluded!=single_reason and excluded!="EXPLICIT_REVIEW_REQUIRED":
+        rows.append(("action","Batch selection",reason_help.get(excluded,excluded),excluded))
+    if "RUNTIME_VERSION_AND_HEALTH_PROBE_REQUIRED" in reasons:
+        rows.append(("failed","Runtime probe","Catalogue runtime version/health check missing","RUNTIME_VERSION_AND_HEALTH_PROBE_REQUIRED"))
+    elif r.get("unconfigured_install"):
+        rows.append(("unknown","Runtime / inactivity","Configuration-entry and inactive-owner checks run at preview; not yet verified",None))
+    elif r.get("first_install"):
+        rows.append(("unknown","Configuration / runtime","Configuration-entry and original-runtime checks run at preview/apply; not yet verified",None))
+    else:rows.append(("unknown","Runtime health","Required runtime check has not been verified by this checklist",None))
+    rows.append(("unknown","File verification / backup","Exact target download, current files and backup checked by installer",None))
+    recognized={"SOURCE_READ_ONLY","DOMAIN_NOT_ALLOWED","NOT_APPROVED","MANUAL_GATE","NOT_ROLLBACK_APPROVED","HA_VERSION_NOT_VERIFIED","LOCAL_DRIFT_OR_UNKNOWN","LOCAL_VERSION_INVALID","LINEAGE_NOT_APPROVED","DOWNGRADE_OR_SAME","ALREADY_INSTALLED","UNSUPPORTED_NO_RESTART_RELEASE","RUNTIME_VERSION_AND_HEALTH_PROBE_REQUIRED"}
+    for code in sorted(reasons-recognized):rows.append(("unknown","Additional requirement",reason_help.get(code,code),code))
+    status={"met":("✓","Met"),"action":("☐","Needs action"),"failed":("✕","Failed"),"unknown":("–","Not checked")}
+    counts={key:sum(row[0]==key for row in rows) for key in status}
+    out='<details class="requirements-checklist" open><summary>Installation requirements · '+esc(str(counts["failed"])+" failed, "+str(counts["action"])+" need action")+'</summary><p class="muted">Informational checklist only. Runtime and exact-file checks remain separate; no override.</p><ul class="requirements-list">'
+    for key,label,detail,code in rows:
+        icon,state=status[key]
+        out+='<li class="requirement requirement-'+key+'"><span aria-hidden="true">'+icon+'</span> <b>'+esc(label)+'</b> <small class="requirement-state">'+esc(state)+'</small><div class="requirement-detail">'+esc(detail)+((' <code>'+esc(code)+'</code>') if code else '')+'</div></li>'
+    return out+'</ul></details>'
+
 def file_report_html(report):
     out='<p><b>'+esc(report["domain"])+'</b><br>'
     if not report.get("mismatches"):
@@ -53,7 +194,9 @@ dialog.restart-confirmation{position:fixed;inset:0;margin:auto;width:min(92vw,47
 @media(max-width:900px){dialog.restart-confirmation form{display:block}
 main{padding:10px;max-width:100%}h1{font-size:1.5rem;margin:4px 0}h2{font-size:1.15rem}.layout{display:flex;flex-direction:column;gap:6px}.inventory{width:100%}.side{order:-1;top:0;width:100%;max-height:65vh;overflow:auto;background:#151b25;z-index:2;padding:4px 0}.status-summary{display:list-item;position:sticky;top:0;z-index:1;min-height:44px;padding:12px;background:#202a39;border:1px solid #3d495c;border-radius:10px;overflow-wrap:anywhere}.status-drawer[open] .status-summary{margin-bottom:8px}.side .panel{margin:0 0 8px}.events{max-height:30vh}.card{grid-template-columns:minmax(0,1fr);padding:14px 0;gap:4px}.release-card{grid-template-areas:"heading" "versions" "actions"}.card-versions{padding:8px 10px;background:#182332;border-radius:6px}.panel{padding:12px;max-width:100%}.inline-review{margin:8px 0;padding:10px}button{min-height:44px;width:100%;margin:4px 0;white-space:normal}label{min-height:44px;padding:8px 0;line-height:1.5}summary:not(.status-summary){min-height:38px;padding:8px 0}pre{font-size:.78rem;padding:8px;max-width:100%;max-height:45vh}code, small{overflow-wrap:anywhere}
 }
-/* Eligible/blocked/review states remain legible without colour. HA theme
+.requirements-checklist{border:1px solid var(--u-border);border-radius:6px;padding:8px}.requirements-list{list-style:none;padding:0;margin:6px 0}.requirement{padding:5px 0;border-bottom:1px solid var(--u-border);overflow-wrap:anywhere}.requirement:last-child{border-bottom:0}.requirement-detail{padding-left:1em;font-size:.86rem}.requirement-state{font-weight:bold}.requirement-met .requirement-state{color:var(--u-approved)}.requirement-action .requirement-state{color:var(--u-warn)}.requirement-failed .requirement-state{color:var(--u-blocked-line)}.requirement-unknown .requirement-state{color:var(--u-muted)}
+.copy-error-control{margin:8px 0;min-width:0}.copy-error-button{min-height:44px}.copy-feedback{display:block;overflow-wrap:anywhere;font-size:.9rem}.copy-error-text{width:100%;max-width:100%;font:inherit;color:var(--u-text);background:var(--u-panel);border:1px solid var(--u-border);border-radius:6px;padding:8px;resize:vertical}.copy-error-text[hidden]{display:none}
+ /* Eligible/blocked/review states remain legible without colour. HA theme
    variables are respected if supplied; the ingress iframe otherwise follows
    system light/dark preference with high-contrast fallbacks. */
 :root{--u-page:var(--primary-background-color,#151b25);--u-text:var(--primary-text-color,#f3f6fa);--u-panel:var(--card-background-color,#202a39);--u-muted:var(--secondary-text-color,#b7c6d6);--u-border:var(--divider-color,#3d495c);--u-link:#a9cfff;--u-approved:#9ce0c1;--u-warn:#fbd38d;--u-current:#202a39;--u-eligible:#19382c;--u-eligible-line:#7de0a5;--u-blocked:#39282b;--u-blocked-line:#efadad;--u-review:#383120;--u-review-line:#fbd38d;--u-card-detail:#182332;--u-message:#253449;--u-secondary:#273549;--u-secondary-text:#fff;--u-badge:#344256}
@@ -65,7 +208,7 @@ body{background:var(--u-page);color:var(--u-text)}.panel,.status-summary,dialog.
 
 """
 # Exact static script permitted by hash. No network/credentials/HTML injection.
-SCROLL_JS="""(()=>{const k='tofos-updater-scroll:'+location.pathname;try{const raw=sessionStorage.getItem(k);let saved={y:Number(raw)||0,open:[]};try{const obj=JSON.parse(raw);if(obj&&typeof obj==='object')saved=obj}catch(_){};const details=()=>Array.from(document.querySelectorAll('details[id]'));const open=new Set(Array.isArray(saved.open)?saved.open:[]);details().forEach(d=>{d.open=open.has(d.id)});let anchor=document.querySelector('meta[http-equiv=refresh]')?saved.anchor||null:null;requestAnimationFrame(()=>{const el=saved.anchor&&document.getElementById(saved.anchor.id);window.scrollTo(0,el?window.scrollY+el.getBoundingClientRect().top-saved.anchor.top:Number(saved.y)||0)});const save=()=>{if(anchor){const el=document.getElementById(anchor.id);anchor=el?{id:anchor.id,top:el.getBoundingClientRect().top}:null}sessionStorage.setItem(k,JSON.stringify({y:window.scrollY,open:details().filter(d=>d.open).map(d=>d.id),anchor}))};document.addEventListener('submit',e=>{const card=e.target&&e.target.closest('.card[id]');anchor=card?{id:card.id,top:card.getBoundingClientRect().top}:null;save()});window.addEventListener('pagehide',save);}catch(_){}})();"""
+SCROLL_JS="""(()=>{const k='tofos-updater-scroll:'+location.pathname;try{const raw=sessionStorage.getItem(k);let saved={y:Number(raw)||0,open:[]};try{const obj=JSON.parse(raw);if(obj&&typeof obj==='object')saved=obj}catch(_){};const details=()=>Array.from(document.querySelectorAll('details[id]'));const open=new Set(Array.isArray(saved.open)?saved.open:[]);details().forEach(d=>{d.open=open.has(d.id)});const locate=el=>el?{id:el.id,top:el.getBoundingClientRect().top}:null;const validAnchor=a=>a&&typeof a.id==='string'&&Number.isFinite(a.top)?a:null;const validOrigin=o=>o&&Number.isFinite(o.y)?{y:o.y,anchor:validAnchor(o.anchor)}:null;let anchor=document.querySelector('meta[http-equiv=refresh]')?validAnchor(saved.anchor):null;let reviewOrigin=(document.getElementById('exact-plan-review')||document.getElementById('restart-confirmation'))?validOrigin(saved.reviewOrigin):null;let cancelOrigin=null;requestAnimationFrame(()=>{const a=validAnchor(saved.anchor),el=a&&document.getElementById(a.id);window.scrollTo(0,el?window.scrollY+el.getBoundingClientRect().top-a.top:Number(saved.y)||0)});const save=()=>{if(cancelOrigin){sessionStorage.setItem(k,JSON.stringify({y:cancelOrigin.y,anchor:cancelOrigin.anchor,open:details().filter(d=>d.open).map(d=>d.id),reviewOrigin:null}));return}if(anchor)anchor=locate(document.getElementById(anchor.id));sessionStorage.setItem(k,JSON.stringify({y:window.scrollY,open:details().filter(d=>d.open).map(d=>d.id),anchor,reviewOrigin}))};document.addEventListener('submit',e=>{const form=e.target,submitter=e.submitter||(form&&typeof form.querySelector==='function'?form.querySelector('button[name=action]'):null),action=submitter?.name==='action'?submitter.value:'';const card=form&&form.closest('.card[id]');anchor=locate(card);if(action==='cancel'&&reviewOrigin){cancelOrigin=reviewOrigin;reviewOrigin=null;save();return}if(action.startsWith('preview_')){const batch=form&&form.closest('#batch-controls');reviewOrigin={y:window.scrollY,anchor:anchor||locate(batch)}}else reviewOrigin=null;save()});window.addEventListener('pagehide',save);}catch(_){}})();"""
 RESPONSIVE_JS="""(()=>{const drawer=document.querySelector('.status-drawer');if(!drawer)return;const narrow=window.matchMedia('(max-width:900px)'),key='tofos-updater-status:'+location.pathname;let mobileOpen=false;try{mobileOpen=sessionStorage.getItem(key)==='open'}catch(_){}const setLayout=()=>{drawer.open=!narrow.matches||mobileOpen};setLayout();drawer.addEventListener('toggle',()=>{if(!narrow.matches)return;mobileOpen=drawer.open;try{sessionStorage.setItem(key,mobileOpen?'open':'closed')}catch(_){}});if(narrow.addEventListener)narrow.addEventListener('change',setLayout);else narrow.addListener(setLayout)})();"""
 SCRIPT_HASH=base64.b64encode(hashlib.sha256(SCROLL_JS.encode()).digest()).decode()
 RESPONSIVE_HASH=base64.b64encode(hashlib.sha256(RESPONSIVE_JS.encode()).digest()).decode()
@@ -73,10 +216,12 @@ CONFIRM_JS="""(()=>{const d=document.getElementById('restart-confirmation');if(!
 CONFIRM_HASH=base64.b64encode(hashlib.sha256(CONFIRM_JS.encode()).digest()).decode()
 BATCH_JS="""(()=>{const master=document.getElementById('select-all-eligible'),info=document.getElementById('batch-selection-count');if(!master||!info)return;const all=Array.from(document.querySelectorAll('input[type=checkbox][form="batch-selection"][name="selected"]')),eligible=all.filter(x=>x.dataset.batchEligible==='yes');const refresh=()=>{const n=eligible.filter(x=>x.checked).length;master.checked=eligible.length>0&&n===eligible.length;master.indeterminate=n>0&&n<eligible.length;info.textContent=all.filter(x=>x.checked).length+' selected · '+eligible.length+' eligible for automatic selection'};master.addEventListener('change',()=>{if(master.checked)all.forEach(x=>{x.checked=eligible.includes(x)});else eligible.forEach(x=>{x.checked=false});refresh()});all.forEach(x=>x.addEventListener('change',refresh));refresh()})();"""
 BATCH_HASH=base64.b64encode(hashlib.sha256(BATCH_JS.encode()).digest()).decode()
+COPY_JS="""(()=>{document.querySelectorAll('.copy-error-control').forEach(box=>{const button=box.querySelector('.copy-error-button'),text=box.querySelector('.copy-error-text'),feedback=box.querySelector('.copy-feedback');if(!button||!text||!feedback)return;let busy=false;const fallback=()=>{text.hidden=false;feedback.textContent='Clipboard not available. Use system Copy, or long-press the text to select and copy it.';try{text.focus({preventScroll:true});text.select();text.setSelectionRange(0,text.value.length)}catch(_){}};button.addEventListener('click',async event=>{event.preventDefault();if(busy)return;busy=true;try{if(!navigator.clipboard||typeof navigator.clipboard.writeText!=='function'){fallback();return}await navigator.clipboard.writeText(text.value);text.hidden=true;feedback.textContent='Copied error.'}catch(_){fallback()}finally{busy=false}})})})();"""
+COPY_HASH=base64.b64encode(hashlib.sha256(COPY_JS.encode()).digest()).decode()
 class Controller:
     def __init__(self,engine):
         self.engine=engine;self.csrf=secrets.token_urlsafe(32);self.guard=threading.RLock()
-        self.running=False;self.message="Sync to read your private release catalogue."
+        self.running=False;self.message="Sync to read your private release catalogue.";self.copy_error=None
         self.preview=None;self.preview_token=None;self.preview_at=0;self.verified={}
         self.view={"catalogue":None,"core_version":None,"core_health":"UNKNOWN","apply_enabled":engine.enable_apply,"releases":[],"journal":None}
     def _refresh(self):
@@ -84,7 +229,7 @@ class Controller:
             self.engine.refresh_inventory()
         self.view=self.engine.view()
     def _invalidate(self):
-        self.preview=None;self.preview_token=None
+        self.preview=None;self.preview_token=None;self.copy_error=None
     def background(self,fn):
         with self.guard:
             require(not self.running,"JOB_BUSY")
@@ -99,7 +244,8 @@ class Controller:
                     else:self.message=str(result.get("status") or result.get("phase") or "Completed") if isinstance(result,dict) else "Completed"
                     self._refresh()
             except Rejected as e:
-                with self.guard:self.message=explain_rejection(e)
+                with self.guard:
+                    self.copy_error=review_copy_text(e);self.message=self.copy_error or explain_rejection(e)
             except Exception:
                 with self.guard:self.message="Operation failed; inspect persistent transaction status. No automatic retry."
             finally:
@@ -200,20 +346,34 @@ class Controller:
             except Exception:pass
             v=self.view;j=v.get("journal")
             clear_for_update=not j or (j.get("phase") in ("COMPLETED","ABORTED","ROLLED_BACK") and not (j.get("trial")=="CANARY" and j.get("phase")=="COMPLETED"))
+            phase=(j or {}).get("phase")
+            display_message=self.message
+            if not clear_for_update and self.message in ("Completed",phase):
+                display_message="Job finished. Transaction remains "+str(phase)+"; review the selection lock below."
             csrf='<input type="hidden" name="csrf" value="'+esc(self.csrf)+'">'
             restart_choice='<label><input type="checkbox" name="auto_restart" value="yes"> Restart HA automatically after installing</label>'
             def form(action,label,content="",secondary=False):
                 return '<form method="post" action="">'+csrf+content+'<button '+('class="secondary" ' if secondary else '')+'name="action" value="'+esc(action)+'">'+esc(label)+'</button></form>'
             s=['<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>TOFOS Updater</title><style>',CSS,'</style>']
             if self.running:s.append('<meta http-equiv="refresh" content="4">')
-            s.append('</head><body><main><h1>TOFOS Updater · V1.23</h1><p class="muted">Private, version-pinned custom components</p><div class="layout"><section class="inventory">')
-            s.append('<div class="panel"><b>Core:</b> '+esc(v.get("core_version") or "Not checked")+' · '+esc(v.get("core_health"))+'<br><b>Mode:</b> '+('Writes enabled; approved releases only' if v.get("apply_enabled") else '<span class="warn">Read-only / file verification</span>')+'<p class="message" role="status" aria-live="polite">'+esc(self.message)+'</p>')
+            s.append('</head><body><main><h1>TOFOS Updater · V1.24</h1><p class="muted">Private, version-pinned custom components</p><div class="layout"><section class="inventory">')
+            s.append('<div class="panel"><b>Core:</b> '+esc(v.get("core_version") or "Not checked")+' · '+esc(v.get("core_health"))+'<br><b>Mode:</b> '+('Writes enabled; approved releases only' if v.get("apply_enabled") else '<span class="warn">Read-only / file verification</span>')+'<p class="message" role="status" aria-live="polite">'+esc(display_message)+'</p>'+copy_error_html(self.copy_error))
             if self.running:s.append('<p class="warn">A job is running. You can leave this page. The independent App continues.</p>')
             else:
                 s.append(form("sync","Sync catalogue"))
-                if j and j.get("phase")=="RESTART_PENDING" and j.get("trial")!="CANARY" and v.get("apply_enabled") and not self.preview:
-                    s.append('<p class="restart-banner"><b>Restart pending:</b> files installed and configuration checked; restart HA once to load them.</p>')
-                    s.append(form("preview_pending_restart_top","Restart HA"))
+            if not clear_for_update:
+                guidance={
+                    "DEGRADED":"The previous update has not been fully verified. Review installed versions and health before keeping files or considering rollback. A recheck does not require another restart.",
+                    "RESTART_PENDING":"Files are installed; activation and verification are pending. Review the pending restart or cancel the staged update before selecting more components.",
+                    "MANUAL_RECOVERY":"Stop and inspect the recovery details and retained backups. Do not force another restart or update.",
+                }.get(phase,"An unresolved transaction is active. Wait for it to finish or review the recovery details before selecting more components.")
+                if phase=="RESTART_PENDING" and str((j or {}).get("detail","")).startswith("Dependency review required"):
+                    guidance="A dependency review is outstanding. Resolve the reported dependency or cancel the pending update before attempting restart."
+                s.append('<div class="selection-lock restart-banner" role="alert"><b>Update selection locked · '+esc(phase)+'</b><p>'+esc(guidance)+'</p><p>Batch and management checkboxes are unavailable until this transaction is resolved.</p>'+copy_error_html(transaction_copy_text(j)))
+                if not self.running and not self.preview and j.get("trial")!="CANARY" and v.get("apply_enabled"):
+                    if phase=="DEGRADED":s.append(form("preview_keep_degraded","Review installed version",secondary=True))
+                    elif phase=="RESTART_PENDING":s.append(form("preview_pending_restart_top","Restart HA"))
+                s.append('</div>')
             s.append('</div>')
             grouped={}
             for r in v.get("releases",[]):grouped.setdefault(r["domain"],[]).append(r)
@@ -409,6 +569,7 @@ class Controller:
                     elif not v.get("apply_enabled"):out+='<p class="warn">Enable production updates in App Configuration to preview this release.</p>'
                 if not self.running and clear_for_update and not p and r["status"] in ("staging","candidate","approved") and "DOMAIN_NOT_ALLOWED" not in r["reasons"]:
                     out+=form("download","Verify release files",'<input type="hidden" name="id" value="'+esc(r["id"])+'">',True)
+                out+=requirements_html(r,individual.get(r["id"],{}),excluded.get(r["id"]),apply_enabled=bool(v.get("apply_enabled")),transaction_clear=clear_for_update,kind=release_kind(r),reason_help=reason_help)
                 verified=self.verified.get(r["id"])
                 if verified:out+='<p class="good">Release files verified — not installed ('+esc(verified["files"])+' files)<br><code>'+esc(verified["source_commit"])+'</code></p>'
                 return out+'</div>'
@@ -427,7 +588,7 @@ class Controller:
                         s.append('<p><b>'+esc(r["available_label"])+'</b> · '+esc(r["status"])+'<br>'+esc(r["relationship"])+'</p>'+release_detail(r))
                     s.append('</details>')
                 context_error=self.message.startswith(("Safety block:","Review warning:","Explicit review required")) and d in self.message
-                s.append('</div><div class="card-actions">'+(('<p class="message" role="status" aria-live="polite">'+esc(self.message)+'</p>') if context_error else '')+release_detail(latest)+(transaction_actions() if transaction_card==d else '')+'</div>')
+                s.append('</div><div class="card-actions">'+(('<p class="message" role="status" aria-live="polite">'+esc(display_message)+'</p>'+copy_error_html(self.copy_error)) if context_error else '')+release_detail(latest)+(transaction_actions() if transaction_card==d else '')+'</div>')
                 if d in file_reports:
                     fr=file_reports[d]
                     s.append('<details class="affected" id="local-files-'+esc(d)+'"><summary>Local file comparison ('+esc(len(fr["mismatches"]))+' differences)</summary>'+file_report_html(fr)+'</details>')
@@ -486,17 +647,17 @@ class Controller:
             s.append('<div class="panel"><h2>Last transaction / recovery</h2>')
             if j:
                 if j.get("trial")=="CANARY" and j.get("phase") not in ("ROLLED_BACK","ABORTED"):s.append('<p class="warn">Legacy trial requires V1.06 recovery before normal updates.</p>')
-                s.append('<p><b>'+esc(j.get("phase"))+'</b> · '+esc(j.get("detail"))+'</p>')
+                s.append('<p><b>'+esc(j.get("phase"))+'</b> · '+esc(j.get("detail"))+'</p>'+copy_error_html(transaction_copy_text(j)))
                 if j.get("phase")=="RESTART_PENDING":
                     s.append('<p class="restart-banner">Restart pending. Files are installed; running code may still be old. Other updates are blocked.</p>')
                     if not self.running and not p and v.get("apply_enabled") and j.get("trial")!="CANARY":
                         s.append(form("preview_pending_restart_status","Restart HA"))
-                if j.get("phase")=="DEGRADED":s.append('<p class="warn">Review installed version under the affected component before continuing. No further restart is required just to recheck.</p>')
+                if j.get("phase")=="DEGRADED":s.append('<p class="warn">Use Review installed version above or under the affected component before continuing. No further restart is required just to recheck.</p>')
                 if j.get("functional_acceptance_pending"):s.append('<p class="warn">Functional acceptance remains pending: '+esc(j["functional_acceptance_pending"])+'</p>')
                 if j.get("phase")=="MANUAL_RECOVERY":s.append('<p class="warn">Stop. Backups and journal retained. Follow the out-of-band recovery guide; no restart loop.</p>')
             else:s.append('<p>No transaction yet.</p>')
             s.append('</div>')
-            s.append('<div class="panel status-output"><h2>Live output</h2><p class="message" role="status" aria-live="polite">'+esc(self.message)+'</p>')
+            s.append('<div class="panel status-output"><h2>Live output</h2><p class="message" role="status" aria-live="polite">'+esc(display_message)+'</p>'+copy_error_html(self.copy_error))
             if file_reports:
                 s.append('<details id="inventory-file-log"><summary>Local file comparison log ('+esc(len(file_reports))+' components)</summary>')
                 for fr in file_reports.values():s.append(file_report_html(fr))
@@ -507,7 +668,7 @@ class Controller:
                     s.append('<div class="event"><b>'+esc(event.get("phase"))+'</b><small>'+esc(event.get("utc"))+'</small>'+esc(event.get("detail"))+'</div>')
                 s.append('</div><details id="full-journal"><summary>Full transaction journal</summary><pre>'+rowtext(j)+'</pre></details>')
             else:s.append('<p class="muted">Waiting for a transaction.</p>')
-            s.append('</div></details></aside></div><p class="muted">Staging build. Sync does not modify HA. Runtime checks are not functional acceptance.</p></main><script>'+RESPONSIVE_JS+'</script><script>'+SCROLL_JS+'</script><script>'+CONFIRM_JS+'</script><script>'+BATCH_JS+'</script></body></html>')
+            s.append('</div></details></aside></div><p class="muted">Staging build. Sync does not modify HA. Runtime checks are not functional acceptance.</p></main><script>'+RESPONSIVE_JS+'</script><script>'+SCROLL_JS+'</script><script>'+CONFIRM_JS+'</script><script>'+BATCH_JS+'</script><script>'+COPY_JS+'</script></body></html>')
             return "".join(s).encode()
 
 class Handler(BaseHTTPRequestHandler):
@@ -523,7 +684,7 @@ class Handler(BaseHTTPRequestHandler):
         self.send_response(code)
         self.send_header("Content-Type",typ);self.send_header("Content-Length",str(len(content)))
         self.send_header("Cache-Control","no-store");self.send_header("X-Content-Type-Options","nosniff")
-        self.send_header("Content-Security-Policy","default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; script-src 'sha256-"+SCRIPT_HASH+"' 'sha256-"+RESPONSIVE_HASH+"' 'sha256-"+CONFIRM_HASH+"' 'sha256-"+BATCH_HASH+"'; base-uri 'none'; frame-ancestors 'self'")
+        self.send_header("Content-Security-Policy","default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; script-src 'sha256-"+SCRIPT_HASH+"' 'sha256-"+RESPONSIVE_HASH+"' 'sha256-"+CONFIRM_HASH+"' 'sha256-"+BATCH_HASH+"' 'sha256-"+COPY_HASH+"'; base-uri 'none'; frame-ancestors 'self'")
         self.send_header("Referrer-Policy","no-referrer");self.end_headers()
         self.wfile.write(content)
     def do_GET(self):
@@ -555,7 +716,8 @@ class Handler(BaseHTTPRequestHandler):
                 else:raise
                 with self.server.controller.guard:
                     self.server.controller._invalidate()
-                    self.server.controller.message=message
+                    self.server.controller.copy_error=review_copy_text(exc)
+                    self.server.controller.message=self.server.controller.copy_error or message
         except (Rejected,ValueError,UnicodeError):
             return self._send(400,b"Request refused. Reload and review the current plan.","text/plain")
         self.send_response(303);self.send_header("Location","./");self.send_header("Cache-Control","no-store");self.send_header("Content-Length","0");self.end_headers()
