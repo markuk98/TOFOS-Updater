@@ -1,3 +1,8 @@
+# V1.20 — staged
+
+- Verify exact prefixed TOFOS runtime sensor IDs and narrowly typed Solar/Settled legacy baseline readiness with strict fail-closed checks.
+- Preserve probe kind in journal for exact rollback; no arbitrary service execution.
+
 # V1.19 — 29 December 2026
 
 - Restart choice appears only on the final reviewed plan. First/files-only and local drift plans clearly require manual restart; no qualification changes.

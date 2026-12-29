@@ -1,6 +1,6 @@
 """Bounded HTTP clients. No arbitrary proxy, routes, command or redirect."""
 from __future__ import annotations
-import base64, json, re, urllib.request, urllib.parse, urllib.error, time
+import base64, json, math, re, urllib.request, urllib.parse, urllib.error, time
 from catalog import *
 
 class NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -17,7 +17,7 @@ class BoundedHTTP:
         self.opener=urllib.request.build_opener(NoRedirect(),urllib.request.ProxyHandler({}))
     def call(self,path,method="GET",body=None,size=8*1024*1024,timeout=None):
         require(path.startswith("/") and not path.startswith("//"),"HTTP_PATH_INVALID")
-        headers={"Authorization":"Bearer "+self.token,"Accept":"application/json","User-Agent":"TOFOS-Updater/1.0.19"}
+        headers={"Authorization":"Bearer "+self.token,"Accept":"application/json","User-Agent":"TOFOS-Updater/1.0.20"}
         if self.base=="https://api.github.com":
             headers["X-GitHub-Api-Version"]="2026-03-10"
             headers["Accept"]="application/vnd.github+json"
@@ -139,7 +139,7 @@ class GitHubSources:
     def fetch(self,e,path):return self._client(e).fetch(e,path)
 
 class Supervisor:
-    """Explicit permitted calls only, no arbitrary URL, no service execution."""
+    """Explicit permitted calls only; fixed legacy read-only check, no arbitrary service execution."""
     def __init__(self,token):
         self.http=BoundedHTTP("http://supervisor",token,timeout=10)
         self.available=bool(token)
@@ -183,14 +183,42 @@ class Supervisor:
             return "AMBIGUOUS"
     def runtime_probe(self,e,config,not_before=None,review_not_ready=False):
         # Read an exact catalogue sensor's version, and component/service registration.
-        # No action calls, not a substitute for functional commissioning.
+        # Apart from one fixed reviewed response-only check, read state and registration only.
         if e["domain"] not in config.get("components",[]):return "NOT_LOADED"
-        ent=e.get("runtime_entity")
-        if not ent or not e.get("runtime_version"):return "MANUAL"
         try:
+            kind=runtime_probe_kind(e)
+            if kind=="settled_check_v40001":
+                # Fixed response-only endpoint; no catalogue-supplied service names or body.
+                rows=self._call("/core/api/services",size=10*1024*1024)
+                if not isinstance(rows,list) or not any(isinstance(x,dict) and x.get("domain")=="tofos_settled_actuals_v4" and "check" in x.get("services",{}) for x in rows):return "SERVICE_MISSING"
+                if not_before:
+                    from datetime import datetime,timezone
+                    try:
+                        boundary=datetime.fromisoformat(not_before.replace("Z","+00:00"))
+                        if boundary.tzinfo is None or datetime.now(timezone.utc)<boundary:return "STALE_RUNTIME"
+                    except (ValueError,TypeError,AttributeError):return "STALE_RUNTIME"
+                response=self._call("/core/api/services/tofos_settled_actuals_v4/check?return_response","POST",{},size=256*1024,timeout=10)
+                if not isinstance(response,dict) or response.get("changed_states")!=[] or not isinstance(response.get("service_response"),dict):return "NOT_VERIFIED"
+                answer=response["service_response"];v=answer.get("version")
+                if not isinstance(v,str) or version(v)!=version(e["runtime_version"]):return "VERSION_MISMATCH"
+                if answer.get("ok") is not True or answer.get("status")!="SQL_READY" or answer.get("schema")!="settled_actuals_v4_01" or answer.get("source_table")!="tofos_capture.tofos_v4_accounting_result" or answer.get("writes") is not False or answer.get("mqtt") is not False or answer.get("ownership")!="DERIVED_READ_ONLY" or not isinstance(answer.get("as_of_utc"),str):return "NOT_READY"
+                from datetime import datetime
+                try:
+                    if datetime.fromisoformat(answer["as_of_utc"].replace("Z","+00:00")).tzinfo is None:return "NOT_READY"
+                except (ValueError,AttributeError,TypeError):return "NOT_READY"
+                return "LOADED_VERSION_VERIFIED"
+            ent=e.get("runtime_entity")
+            if not ent or not e.get("runtime_version"):return "MANUAL"
             s=self._call("/core/api/states/"+urllib.parse.quote(ent,safe=""),size=512*1024)
+            if not isinstance(s,dict) or not isinstance(s.get("attributes"),dict):return "NOT_VERIFIED"
             state=s.get("state")
-            ready=state in e.get("runtime_states",[])
+            ready=state in (e.get("runtime_states") or [])
+            if kind=="solar_forecast_v40001":
+                # Operational forecast, not an unconstrained numeric wildcard.
+                a=s["attributes"]
+                try:number=float(state) if isinstance(state,str) else float("nan")
+                except ValueError:number=float("nan")
+                ready=math.isfinite(number) and number>=0 and a.get("sql_ready") is True and a.get("history_registered") is True and "last_error" in a and a["last_error"] in (None,"")
             if not ready and not review_not_ready:return "NOT_READY"
             if not ready and (not isinstance(state,str) or not state or len(state)>100 or state.lower() in ("unknown","unavailable")):return "NOT_READY"
             v=s.get("attributes",{}).get("version")

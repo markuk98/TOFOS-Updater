@@ -87,6 +87,23 @@ def assert_files(records):
     require("manifest.json" in result and "__init__.py" in result,"COMPONENT_FILES_MISSING")
     return result
 
+def runtime_probe_kind(e):
+    """Strictly bounded legacy exceptions; never catalogue-selected service execution."""
+    kind=e.get("runtime_probe_kind")
+    if kind is None:return None
+    require(isinstance(kind,str),"RUNTIME_PROBE_KIND_INVALID")
+    require(isinstance(e.get("runtime_version"),str) and version(e["runtime_version"])==(4,0,1),"RUNTIME_PROBE_KIND_INVALID")
+    require(not e.get("runtime_states"),"RUNTIME_PROBE_KIND_INVALID")
+    if kind=="solar_forecast_v40001":
+        require(e.get("domain")=="tofos_solar_v4" and e.get("runtime_entity")=="sensor.tofos_v4_solar_forecast" and e.get("read_only_probe")=="tofos_solar_v4.check","RUNTIME_PROBE_KIND_INVALID")
+    elif kind=="settled_check_v40001":
+        require(e.get("domain")=="tofos_settled_actuals_v4" and not e.get("runtime_entity") and e.get("read_only_probe")=="tofos_settled_actuals_v4.check","RUNTIME_PROBE_KIND_INVALID")
+    else:raise Rejected("RUNTIME_PROBE_KIND_INVALID")
+    return kind
+
+def runtime_probe_available(e):
+    return bool(runtime_probe_kind(e) or (e.get("runtime_entity") and e.get("runtime_version") and e.get("runtime_states")))
+
 def validate_catalog(raw, allowed, repository=REPO,restrict_tofos_roots=None):
     require(isinstance(raw,dict) and type(raw.get("schema_version")) is int and raw["schema_version"]==1 and isinstance(raw.get("source_repository"),str) and raw["source_repository"].casefold()==repository.casefold(),"CATALOG_INVALID")
     entries=raw.get("releases")
@@ -126,10 +143,11 @@ def validate_catalog(raw, allowed, repository=REPO,restrict_tofos_roots=None):
         probe=e.get("read_only_probe")
         require(probe is None or (isinstance(probe,str) and re.fullmatch(re.escape(d)+r"\.[a-z0-9_]{1,70}",probe)),"PROBE_INVALID")
         entity=e.get("runtime_entity")
-        require(entity is None or (isinstance(entity,str) and re.fullmatch(r"sensor\.tofos_[a-z0-9_]{1,100}",entity)),"RUNTIME_ENTITY_INVALID")
+        require(entity is None or (isinstance(entity,str) and len(entity)<=170 and re.fullmatch(r"sensor\.(?:[a-z0-9_]{1,60}_)?tofos_[a-z0-9_]{1,100}",entity)),"RUNTIME_ENTITY_INVALID")
         if e.get("runtime_version") is not None: version(e["runtime_version"])
         states=e.get("runtime_states",[])
         require(isinstance(states,list) and len(states)<=20 and all(isinstance(x,str) and 0<len(x)<=100 and x not in ("unknown","unavailable") for x in states),"RUNTIME_STATES_INVALID")
+        runtime_probe_kind(e)
         qualification=e.get("first_install")
         if qualification is not None:
             require(isinstance(qualification,dict) and set(qualification)=={"core","post_install","require_no_config_entry"},"FIRST_INSTALL_INVALID")
@@ -320,7 +338,7 @@ def eligible(e,installed,core):
     if (not first and not e.get("automatic_update_all_eligible")) or not e.get("rollback_approved"): reasons.append("NOT_ROLLBACK_APPROVED")
     if not e.get("restart_required"): reasons.append("UNSUPPORTED_NO_RESTART_RELEASE")
     if (core!=first["core"] if first else core not in e["ha_compatibility"]["verified_versions"]): reasons.append("HA_VERSION_NOT_VERIFIED")
-    if not inactive and (not e.get("runtime_entity") or not e.get("runtime_version") or not e.get("runtime_states")): reasons.append("RUNTIME_VERSION_AND_HEALTH_PROBE_REQUIRED")
+    if not inactive and not runtime_probe_available(e): reasons.append("RUNTIME_VERSION_AND_HEALTH_PROBE_REQUIRED")
     previous=baseline_id(installed)
     if installed.get("state")=="ABSENT" and inactive and inactive["allow_absent"]:pass
     elif previous is None: reasons.append("LOCAL_DRIFT_OR_UNKNOWN")

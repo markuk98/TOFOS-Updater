@@ -244,7 +244,7 @@ class Engine:
                     state,config=self.supervisor.health()
                     base=self.entries[baseline_id(rd)]
                     require(state=="RUNNING" and dep["domain"] in config.get("components",[]),"DEPENDENCY_RUNTIME_NOT_VERIFIED:"+dep["domain"])
-                    if base.get("runtime_entity"):require(self.supervisor.runtime_probe(base,config)=="LOADED_VERSION_VERIFIED","DEPENDENCY_RUNTIME_NOT_VERIFIED:"+dep["domain"])
+                    if runtime_probe_available(base):require(self.supervisor.runtime_probe(base,config)=="LOADED_VERSION_VERIFIED","DEPENDENCY_RUNTIME_NOT_VERIFIED:"+dep["domain"])
         versions=[{"domain":self.entries[i]["domain"],"from":inst[self.entries[i]["domain"]]["installed_version"],"to":self.entries[i]["manifest_version"],
                    "source_commit":self.entries[i]["source_commit"],"source_repository":self.entries[i].get("source_repo",REPO),"source_root":self.entries[i]["source_root"],
                    "file_count":len(self.entries[i]["files"]),
@@ -306,7 +306,7 @@ class Engine:
                 tree=scan_tree(self.live/d)
                 require(fingerprint(tree)==plan["installed"][d]["fingerprint"],"ORIGINAL_CHANGED")
                 require(tree is not None or e.get("unconfigured_install") and e["unconfigured_install"]["allow_absent"],"ORIGINAL_CHANGED")
-                owners.append({"domain":d,"original":tree,"target_identity":release_identity(e),"release_id":ident,**({"first_install":e["first_install"]} if e.get("first_install") else {}),**({"unconfigured_install":e["unconfigured_install"],"original_absent":tree is None} if e.get("unconfigured_install") else {}),"target_probe":{k:e.get(k) for k in ("domain","runtime_entity","runtime_version","runtime_states","read_only_probe")},"original_probe":{k:base.get(k) for k in ("domain","runtime_entity","runtime_version","runtime_states","read_only_probe")}})
+                owners.append({"domain":d,"original":tree,"target_identity":release_identity(e),"release_id":ident,**({"first_install":e["first_install"]} if e.get("first_install") else {}),**({"unconfigured_install":e["unconfigured_install"],"original_absent":tree is None} if e.get("unconfigured_install") else {}),"target_probe":{k:e.get(k) for k in ("domain","runtime_entity","runtime_version","runtime_states","read_only_probe","runtime_probe_kind")},"original_probe":{k:base.get(k) for k in ("domain","runtime_entity","runtime_version","runtime_states","read_only_probe","runtime_probe_kind")}})
             j={"schema":1,"id":uuid.uuid4().hex,"plan_hash":plan_hash,"catalogue":plan["catalogue"],"core":plan["core"],
                "owners":owners,"versions":plan["versions"],"restarts":0,"events":[],"created":utc(),"auto_restart":auto_restart}
             if canary:j["trial"]="CANARY";require(canary_journal(j),"CANARY_JOURNAL_SCOPE_INVALID")
@@ -455,7 +455,7 @@ class Engine:
                 require(baseline_id(rd)==dep["domain"]+"@"+dep["version"],"DEPENDENCY_CHANGED:"+dep["domain"])
                 state,config=self.supervisor.health();base=self.entries[baseline_id(rd)]
                 require(state=="RUNNING" and dep["domain"] in config.get("components",[]),"DEPENDENCY_RUNTIME_NOT_VERIFIED:"+dep["domain"])
-                if base.get("runtime_entity"):require(self.supervisor.runtime_probe(base,config)=="LOADED_VERSION_VERIFIED","DEPENDENCY_RUNTIME_NOT_VERIFIED:"+dep["domain"])
+                if runtime_probe_available(base):require(self.supervisor.runtime_probe(base,config)=="LOADED_VERSION_VERIFIED","DEPENDENCY_RUNTIME_NOT_VERIFIED:"+dep["domain"])
             require(isinstance(e,dict) and not e.get("not_allowed") and release_identity(e)==o["target_identity"] and e["source_commit"]==v["source_commit"] and e.get("source_repo",REPO)==v.get("source_repository",REPO),"PENDING_RELEASE_CHANGED")
             if j.get("trial")=="CANARY":
                 check_canary_entry(e,CANARY_TARGET)

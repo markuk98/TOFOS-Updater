@@ -1,5 +1,5 @@
 name: TOFOS Updater
-version: "1.0.19"
+version: "1.0.20"
 slug: tofos_updater
 description: Discover TOFOS integrations, compare installed versions with private GitHub releases, verify downloads and safely plan updates with backups and rollback.
 url: https://github.com/markuk98/TOFOS-Updater
