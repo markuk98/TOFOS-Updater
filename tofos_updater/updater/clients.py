@@ -1,6 +1,7 @@
 """Bounded HTTP clients. No arbitrary proxy, routes, command or redirect."""
 from __future__ import annotations
 import base64, json, math, re, urllib.request, urllib.parse, urllib.error, time
+from datetime import datetime,timezone
 from catalog import *
 
 class NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -181,9 +182,29 @@ class Supervisor:
         except HTTPFailure as e:
             if e.status in (400,401,403,409,422):return "REFUSED"
             return "AMBIGUOUS"
-    def runtime_probe(self,e,config,not_before=None,review_not_ready=False):
+    def runtime_probe_observation(self,e,config):
+        observed={}
+        result=self.runtime_probe(e,config,observation=observed)
+        return result,observed
+
+    def runtime_probe(self,e,config,not_before=None,review_not_ready=False,observation=None):
         # Read an exact catalogue sensor's version, and component/service registration.
         # Apart from one fixed reviewed response-only check, read state and registration only.
+        # Only fixed allowlisted health states and bounded version/time fields.
+        # Never expose arbitrary HA state strings or response attributes.
+        if observation is not None:
+            observation["checked_at"]=datetime.now(timezone.utc).isoformat()
+        def record(state,v,when):
+            if observation is None:return
+            known={"SOURCE_MISSING","READY","RUNNING","STARTING","SQL_READY","SQL_NOT_READY","WAITING_FOR_FIRST_COMMIT","COLLECTING_PROVISIONAL","CAPACITY_UNQUALIFIED","WAIT_CAPACITY_PROVIDER","DEGRADED","FAULT","ERROR","OBSERVE","unknown","unavailable","NOT_READY","IDLE"}
+            expected=e.get("runtime_states") or []
+            observation["state"]=state if isinstance(state,str) and (state in known or state in expected) and len(state)<=100 else "unrecognized (redacted)"
+            observation["version"]=v if isinstance(v,str) and len(v)<=32 and VERSION.fullmatch(v) else "unverified"
+            if isinstance(when,str) and len(when)<=40:
+                try:
+                    parsed=datetime.fromisoformat(when.replace("Z","+00:00"))
+                    if parsed.tzinfo is not None:observation["updated_at"]=parsed.astimezone(timezone.utc).isoformat()
+                except ValueError:pass
         if e["domain"] not in config.get("components",[]):return "NOT_LOADED"
         try:
             kind=runtime_probe_kind(e)
@@ -192,7 +213,6 @@ class Supervisor:
                 rows=self._call("/core/api/services",size=10*1024*1024)
                 if not isinstance(rows,list) or not any(isinstance(x,dict) and x.get("domain")=="tofos_settled_actuals_v4" and "check" in x.get("services",{}) for x in rows):return "SERVICE_MISSING"
                 if not_before:
-                    from datetime import datetime,timezone
                     try:
                         boundary=datetime.fromisoformat(not_before.replace("Z","+00:00"))
                         if boundary.tzinfo is None or datetime.now(timezone.utc)<boundary:return "STALE_RUNTIME"
@@ -200,9 +220,9 @@ class Supervisor:
                 response=self._call("/core/api/services/tofos_settled_actuals_v4/check?return_response","POST",{},size=256*1024,timeout=10)
                 if not isinstance(response,dict) or response.get("changed_states")!=[] or not isinstance(response.get("service_response"),dict):return "NOT_VERIFIED"
                 answer=response["service_response"];v=answer.get("version")
+                record(answer.get("status"),v,answer.get("as_of_utc"))
                 if not isinstance(v,str) or version(v)!=version(e["runtime_version"]):return "VERSION_MISMATCH"
                 if answer.get("ok") is not True or answer.get("status")!="SQL_READY" or answer.get("schema")!="settled_actuals_v4_01" or answer.get("source_table")!="tofos_capture.tofos_v4_accounting_result" or answer.get("writes") is not False or answer.get("mqtt") is not False or answer.get("ownership")!="DERIVED_READ_ONLY" or not isinstance(answer.get("as_of_utc"),str):return "NOT_READY"
-                from datetime import datetime
                 try:
                     if datetime.fromisoformat(answer["as_of_utc"].replace("Z","+00:00")).tzinfo is None:return "NOT_READY"
                 except (ValueError,AttributeError,TypeError):return "NOT_READY"
@@ -212,6 +232,7 @@ class Supervisor:
             s=self._call("/core/api/states/"+urllib.parse.quote(ent,safe=""),size=512*1024)
             if not isinstance(s,dict) or not isinstance(s.get("attributes"),dict):return "NOT_VERIFIED"
             state=s.get("state")
+            record(state,s["attributes"].get("version"),s.get("last_updated"))
             ready=state in (e.get("runtime_states") or [])
             if kind=="solar_forecast_v40001":
                 # Operational forecast, not an unconstrained numeric wildcard.
@@ -224,7 +245,6 @@ class Supervisor:
             v=s.get("attributes",{}).get("version")
             if not isinstance(v,str) or version(v)!=version(e["runtime_version"]):return "VERSION_MISMATCH"
             if not_before:
-                from datetime import datetime
                 try:
                     observed=datetime.fromisoformat(s["last_updated"].replace("Z","+00:00"))
                     boundary=datetime.fromisoformat(not_before)
@@ -236,7 +256,10 @@ class Supervisor:
                 rows=self._call("/core/api/services",size=10*1024*1024)
                 if not isinstance(rows,list) or not any(isinstance(x,dict) and x.get("domain")==domain and service in x.get("services",{}) for x in rows):return "SERVICE_MISSING"
             return "LOADED_VERSION_VERIFIED" if ready else "LOADED_VERSION_NOT_READY:"+state
-        except (HTTPFailure,Rejected):return "NOT_VERIFIED"
+        except HTTPFailure as exc:
+            if observation is not None:observation["http_reason"]=exc.kind+(" ("+str(exc.status)+")" if type(exc.status) is int and 100<=exc.status<=599 else "")
+            return "NOT_VERIFIED"
+        except Rejected:return "NOT_VERIFIED"
     def migration(self):
         try:
             state=self._call("/core/api/core/state",size=128*1024)

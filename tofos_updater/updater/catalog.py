@@ -17,11 +17,16 @@ PART = re.compile(r"[A-Za-z0-9_.@-]{1,150}\Z")
 STATUS = {"candidate", "staging", "approved", "withdrawn"}
 
 class Rejected(ValueError):
-    pass
+    def __init__(self, code, explanation=None):
+        super().__init__(code)
+        self.explanation=explanation
 
-def require(ok, code):
+def explain_rejection(exc):
+    return exc.explanation+"\nTechnical reason: "+str(exc) if getattr(exc,"explanation",None) else str(exc)
+
+def require(ok, code, explanation=None):
     if not ok:
-        raise Rejected(code)
+        raise Rejected(code,explanation)
 
 def canonical(obj):
     return json.dumps(obj, sort_keys=True, separators=(",", ":"), ensure_ascii=True, allow_nan=False).encode()
@@ -368,7 +373,9 @@ def build_plan(entries,installed,core,selected=None):
     require(isinstance(selected,list) and len(selected)==len(set(selected)) and len(selected)<=50,"SELECTION_INVALID")
     for ident in selected:
         e=entries.get(ident)
-        require(e is not None and ident in choices.get(e["domain"],[]),"SELECTION_NOT_ELIGIBLE")
+        require(e is not None and ident in choices.get(e["domain"],[]),"SELECTION_NOT_ELIGIBLE",
+                ("Safety block: "+e["domain"]+" cannot be selected: "+", ".join(eligible(e,installed.get(e["domain"],{}),core))+
+                 ". Review its current version, file comparison and catalogue approval.") if e is not None else "Safety block: selected release is no longer in the catalogue. Sync and review.")
         require(e["domain"] not in targets,"TWO_RELEASES_ONE_DOMAIN")
         targets[e["domain"]]=ident
     # Require exact dependency version or exact single eligible upgrade. No hidden fill-in of unknown external dependencies.
@@ -379,22 +386,32 @@ def build_plan(entries,installed,core,selected=None):
         for dep in e["dependencies"]:
             dd=dep["domain"]; dv=dep["required_version"]; accepted=dependency_versions(dep)
             if dd in targets:
-                require(entries[targets[dd]]["manifest_version"] in accepted,"DEPENDENCY_CONFLICT")
+                require(entries[targets[dd]]["manifest_version"] in accepted,"DEPENDENCY_CONFLICT",
+                        "Safety block: "+domain+" requires "+dd+" "+"/".join(sorted(accepted))+
+                        "; selected "+entries[targets[dd]]["manifest_version"]+". Choose compatible versions together.")
                 close(dd,path+[domain])
             elif baseline_id(installed.get(dd,{})) in {dd+"@"+v for v in accepted}:
                 if is_local_baseline(installed[dd]):local_dependencies.add(dd)
                 continue
             else:
                 candidates=[ident for ident in choices.get(dd,[]) if entries[ident]["manifest_version"] in accepted]
-                require(len(candidates)==1,"DEPENDENCY_UNAVAILABLE")
+                require(len(candidates)==1,"DEPENDENCY_UNAVAILABLE",
+                        "Safety block: "+domain+" requires "+dd+" "+"/".join(sorted(accepted))+
+                        "; installed "+(str(installed.get(dd,{}).get("installed_version") or "absent or unknown") if re.fullmatch(r"[0-9.]{1,32}",str(installed.get(dd,{}).get("installed_version"))) else "absent or unknown")+
+                        ". No unique eligible companion release. Review the catalogue; do not bypass this gate.")
                 targets[dd]=candidates[0];close(dd,path+[domain])
     for d in list(targets): close(d,[])
     controlled=[ident for ident in targets.values() if entries[ident].get("first_install") or entries[ident].get("unconfigured_install")]
     if controlled:
-        require(explicitly_selected and set(targets.values())==set(selected),"FIRST_INSTALL_SINGLE_ONLY")
+        require(explicitly_selected and set(targets.values())==set(selected),"FIRST_INSTALL_SINGLE_ONLY",
+                "Explicit review required for files-only/first installs. Tick every required component in the batch: "+
+                ", ".join(sorted(targets.values()))+". Preview selected together, with automatic restart off.")
     drift_targets=[ident for ident in targets.values() if is_local_baseline(installed.get(entries[ident]["domain"],{}))]
     if drift_targets or local_dependencies:
-        require(explicitly_selected and set(targets.values())==set(selected),"LOCAL_BASELINE_SINGLE_ONLY")
+        require(explicitly_selected and set(targets.values())==set(selected),"LOCAL_BASELINE_SINGLE_ONLY",
+                "Review warning: local files differ for "+", ".join(sorted({entries[x]["domain"] for x in drift_targets}|local_dependencies))+
+                ". Tick every required component in the batch: "+", ".join(sorted(targets.values()))+
+                ". Preview selected together with automatic restart off. Exact installed folders will be backed up.")
     # Retain dependency constraints of installed consumers not being changed.
     for domain,row in installed.items():
         if domain in targets or baseline_id(row) is None: continue
@@ -402,7 +419,10 @@ def build_plan(entries,installed,core,selected=None):
         if not e: continue
         for dep in e["dependencies"]:
             if dep["domain"] in targets:
-                require(entries[targets[dep["domain"]]]["manifest_version"] in dependency_versions(dep),"INSTALLED_CONSUMER_DEPENDENCY_CONFLICT")
+                require(entries[targets[dep["domain"]]]["manifest_version"] in dependency_versions(dep),"INSTALLED_CONSUMER_DEPENDENCY_CONFLICT",
+                        "Safety block: An installed consumer does not accept this update. "+domain+" "+e["manifest_version"]+" requires "+dep["domain"]+" "+
+                        "/".join(sorted(dependency_versions(dep)))+"; selected "+entries[targets[dep["domain"]]]["manifest_version"]+
+                        ". Select a compatible consumer release alongside it if available, then preview together.")
     ordered=[]; done=set()
     def visit(domain):
         if domain in done:return
@@ -449,11 +469,11 @@ def review_batch_choices(entries,installed,core):
                 except Rejected:candidates=[e for e in entries.values() if e["domain"]==d]
                 require(not any(dep["domain"] in domains for e in candidates for dep in e["dependencies"]),
                         "INSTALLED_CONSUMER_DEPENDENCY_UNPROVEN")
-            return plan,None
-        except Rejected as exc:return [],str(exc)
+            return plan,None,None
+        except Rejected as exc:return [],str(exc),getattr(exc,"explanation",None)
     for ident in eligible_ids:
-        plan,reason=review([ident])
-        individual[ident]={"ids":plan,"reason":reason}
+        plan,reason,explanation=review([ident])
+        individual[ident]={"ids":plan,"reason":reason,"explanation":explanation}
         if controlled(ident):
             excluded[ident]="EXPLICIT_REVIEW_REQUIRED"
         elif len(choices[entries[ident]["domain"]])!=1:
@@ -461,7 +481,7 @@ def review_batch_choices(entries,installed,core):
         else:ordinary.append(ident)
     ordinary_set=set(ordinary)
     def automatic_review(ids):
-        plan,reason=review(ids)
+        plan,reason,_=review(ids)
         if reason:return [],reason
         if not set(plan)<=ordinary_set:return [],"AUTOMATIC_DEPENDENCY_REQUIRES_EXPLICIT_REVIEW"
         return plan,None

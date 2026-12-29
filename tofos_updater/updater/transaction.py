@@ -324,6 +324,33 @@ class Engine:
                         "PENDING_DEPENDENCY_REVERSE_UNPROVEN:"+domain)
                 self._new_reverse_rollback_compatible(domain,record,j)
 
+    def _require_runtime(self,base,config,state,code,*,registration_only=False):
+        domain=base["domain"]
+        detail={}
+        if state!="RUNNING":result="CORE_"+state if state in {"STARTING","RECOVERY","UNKNOWN","AUTH_FAILED","UNAVAILABLE"} else "CORE_NOT_READY"
+        elif registration_only:result="LOADED_VERSION_VERIFIED" if domain in config.get("components",[]) else "NOT_LOADED"
+        elif callable(getattr(self.supervisor,"runtime_probe_observation",None)):
+            result,detail=self.supervisor.runtime_probe_observation(base,config)
+        else:result=self.supervisor.runtime_probe(base,config)
+        if result=="LOADED_VERSION_VERIFIED":return
+        expected=base.get("runtime_version") or base.get("manifest_version") or "registered component"
+        states=base.get("runtime_states") or []
+        kind=base.get("runtime_probe_kind")
+        expectation=" / ".join(states) if states else {"solar_forecast_v40001":"nonnegative forecast, SQL ready, History registered, no error","settled_check_v40001":"SQL_READY read-only check"}.get(kind,"registered and healthy")
+        safe_results={"NOT_LOADED":"Component is not loaded in HA.","NOT_READY":"Observed health is not ready for the reviewed release.","VERSION_MISMATCH":"Running version differs from the expected rollback baseline.","SERVICE_MISSING":"Required service is not registered.","STALE_RUNTIME":"Runtime observation is stale or its timestamp cannot be verified.","MANUAL":"No approved runtime probe is available.","NOT_VERIFIED":"Runtime response could not be verified."}
+        why=safe_results.get(result,"Home Assistant Core is not ready ("+result+")." if result.startswith("CORE_") else "Runtime could not be verified.")
+        msg="Safety block: "+domain+" runtime was not verified. "+why
+        msg+="\nProbe result: "+(result if result in safe_results or result in {"CORE_STARTING","CORE_UNKNOWN","CORE_RECOVERY","CORE_AUTH_FAILED","CORE_UNAVAILABLE","CORE_NOT_READY"} else "NOT_VERIFIED")+".\nExpected version: "+expected+"; expected health: "+expectation+"."
+        msg+="\nObserved version: "+detail.get("version","not verified")+"; observed health: "+detail.get("state","not verified")+"."
+        msg+="\nChecked: "+detail.get("checked_at",utc())+" UTC; last source update: "+detail.get("updated_at","not verified")+"."
+        if detail.get("http_reason"):msg+="\nProbe HTTP result: "+detail["http_reason"]+"."
+        if domain=="tofos_accounting_v4" and detail.get("state")=="SOURCE_MISSING":
+            msg+="\nAccounting is waiting for source data. Wait for the next actual ten-minute sample, then refresh and preview again. No additional restart is needed for this condition."
+        elif result=="NOT_LOADED":msg+="\nCheck that the integration is configured and loaded. Refresh after it is healthy; do not enable another owner."
+        elif result=="VERSION_MISMATCH":msg+="\nCheck the running version against the installed baseline and existing transaction status before retrying; do not force an update."
+        else:msg+="\nCheck the integration status and source availability, then refresh and preview again when healthy. No automatic retry or restart."
+        raise Rejected(code+":"+domain,msg)
+
     def preview(self,selected=None,canary=False,auto_restart=True):
         require(type(auto_restart) is bool,"RESTART_POLICY_INVALID")
         require(self.catalogue is not None,"SYNC_REQUIRED")
@@ -345,24 +372,25 @@ class Engine:
             ids=build_plan(self.entries,inst,core,selected)
         controlled=[self.entries[i] for i in ids if self.entries[i].get("first_install") or self.entries[i].get("unconfigured_install")]
         if controlled:
-            require(not auto_restart,"FIRST_INSTALL_EXPLICIT_RESTART_REQUIRED")
+            require(not auto_restart,"FIRST_INSTALL_EXPLICIT_RESTART_REQUIRED","Explicit review required for "+", ".join(x["domain"] for x in controlled)+". Turn off automatic HA restart and preview selected together; restart separately after review.")
             self._check_first_install(controlled)
             self._check_unconfigured_running(controlled)
         for ident in ids:
             e=self.entries[ident];d=e["domain"];row=inst[d]
             if is_local_baseline(row):
-                require(not auto_restart,"LOCAL_BASELINE_EXPLICIT_RESTART_REQUIRED")
+                require(not auto_restart,"LOCAL_BASELINE_EXPLICIT_RESTART_REQUIRED","Review warning: "+d+" has local file differences (see Local file comparison). Turn off automatic HA restart and preview selected together. Exact local files will be backed up.")
                 state,config=self.supervisor.health()
-                require(state=="RUNNING" and (e.get("unconfigured_install") or self.supervisor.runtime_probe(self.entries[baseline_id(row)],config)=="LOADED_VERSION_VERIFIED"),"ORIGINAL_RUNTIME_NOT_VERIFIED:"+d)
+                if not e.get("unconfigured_install") or state!="RUNNING":
+                    self._require_runtime(self.entries[baseline_id(row)],config,state,"ORIGINAL_RUNTIME_NOT_VERIFIED")
             for dep in e["dependencies"]:
                 if any(self.entries[i]["domain"]==dep["domain"] for i in ids):continue
                 rd=inst.get(dep["domain"],{})
                 if is_local_baseline(rd):
-                    require(not auto_restart,"LOCAL_BASELINE_EXPLICIT_RESTART_REQUIRED")
+                    require(not auto_restart,"LOCAL_BASELINE_EXPLICIT_RESTART_REQUIRED","Review warning: "+d+" depends on "+dep["domain"]+" with local file differences. Review its Local file comparison; turn off automatic HA restart and preview selected together.")
                     state,config=self.supervisor.health()
                     base=self.entries[baseline_id(rd)]
-                    require(state=="RUNNING" and dep["domain"] in config.get("components",[]),"DEPENDENCY_RUNTIME_NOT_VERIFIED:"+dep["domain"])
-                    if base.get("runtime_entity") or base.get("runtime_probe_kind"):require(self.supervisor.runtime_probe(base,config)=="LOADED_VERSION_VERIFIED","DEPENDENCY_RUNTIME_NOT_VERIFIED:"+dep["domain"])
+                    self._require_runtime(base,config,state,"DEPENDENCY_RUNTIME_NOT_VERIFIED",registration_only=True)
+                    if base.get("runtime_entity") or base.get("runtime_probe_kind"):self._require_runtime(base,config,state,"DEPENDENCY_RUNTIME_NOT_VERIFIED")
         versions=[{"domain":self.entries[i]["domain"],"from":inst[self.entries[i]["domain"]]["installed_version"],"to":self.entries[i]["manifest_version"],
                    "source_commit":self.entries[i]["source_commit"],"source_repository":self.entries[i].get("source_repo",REPO),"source_root":self.entries[i]["source_root"],
                    "file_count":len(self.entries[i]["files"]),
@@ -421,7 +449,7 @@ class Engine:
                 e=self.entries[ident];d=e["domain"]
                 base=self.entries.get(baseline_id(plan["installed"][d]),{})
                 if e.get("unconfigured_install"):self._check_unconfigured([e],config)
-                else:require(self.supervisor.runtime_probe(base,config)=="LOADED_VERSION_VERIFIED","ORIGINAL_RUNTIME_NOT_VERIFIED:"+d)
+                else:self._require_runtime(base,config,state,"ORIGINAL_RUNTIME_NOT_VERIFIED")
                 tree=scan_tree(self.live/d)
                 require(fingerprint(tree)==plan["installed"][d]["fingerprint"],"ORIGINAL_CHANGED")
                 require(tree is not None or e.get("unconfigured_install") and e["unconfigured_install"]["allow_absent"],"ORIGINAL_CHANGED")
@@ -495,8 +523,9 @@ class Engine:
                     self._inspect_pending(j)
             except (Rejected,OSError) as exc:
                 code=str(exc) if isinstance(exc,Rejected) else type(exc).__name__
+                detail=explain_rejection(exc) if isinstance(exc,Rejected) else code
                 if j["phase"] in {"PREPARING","PREPARED"}:
-                    self._write(j,"ABORTED","No installed files changed: "+code)
+                    self._write(j,"ABORTED","No installed files changed: "+detail)
                 elif j["phase"] in {"SWAPPING","CHECKING"}:
                     try:
                         # Once every folder is swapped, an external HA restart
@@ -505,11 +534,11 @@ class Engine:
                         if j["phase"]=="CHECKING" and j.get("activation_boundary"):
                             if self._checking_original(j,allow_external_completion=bool(j.get("config_verified_at")) and code in (
                                     "RESTART_ORIGINAL_RUNTIME_CHANGED","RESTART_RUNTIME_NOT_READY")):
-                                self._restore(j);self._finish_without_restart(j,code)
+                                self._restore(j);self._finish_without_restart(j,detail)
                         else:
-                            self._restore(j);self._finish_without_restart(j,code)
-                    except (Rejected,OSError):self._write(j,"MANUAL_RECOVERY","Restore not safely verifiable: "+code)
-                else:self._write(j,"MANUAL_RECOVERY","After restart/rollback: "+code)
+                            self._restore(j);self._finish_without_restart(j,detail)
+                    except (Rejected,OSError):self._write(j,"MANUAL_RECOVERY","Restore not safely verifiable: "+detail)
+                else:self._write(j,"MANUAL_RECOVERY","After restart/rollback: "+detail)
             return self.public_journal()
     def _request_restart(self,j):
         self._check_first_install(j["owners"])
@@ -620,8 +649,8 @@ class Engine:
                 rd=self.installed.get(dep["domain"],{})
                 require(baseline_id(rd)==dep["domain"]+"@"+dep["version"],"PENDING_DEPENDENCY_CHANGED:"+dep["domain"])
                 state,config=self.supervisor.health();base=self.entries[baseline_id(rd)]
-                require(state=="RUNNING" and dep["domain"] in config.get("components",[]),"PENDING_DEPENDENCY_RUNTIME_NOT_VERIFIED:"+dep["domain"])
-                if base.get("runtime_entity") or base.get("runtime_probe_kind"):require(self.supervisor.runtime_probe(base,config)=="LOADED_VERSION_VERIFIED","PENDING_DEPENDENCY_RUNTIME_NOT_VERIFIED:"+dep["domain"])
+                self._require_runtime(base,config,state,"PENDING_DEPENDENCY_RUNTIME_NOT_VERIFIED",registration_only=True)
+                if base.get("runtime_entity") or base.get("runtime_probe_kind"):self._require_runtime(base,config,state,"PENDING_DEPENDENCY_RUNTIME_NOT_VERIFIED")
             require(isinstance(e,dict) and not e.get("not_allowed") and release_identity(e)==o["target_identity"] and e["source_commit"]==v["source_commit"] and e.get("source_repo",REPO)==v.get("source_repository",REPO),"PENDING_RELEASE_CHANGED")
             if j.get("trial")=="CANARY":
                 check_canary_entry(e,CANARY_TARGET)
@@ -660,7 +689,7 @@ class Engine:
                 if isinstance(exc,Rejected) and str(exc).startswith("PENDING_DEPENDENCY_") and j.get("restarts")==0:
                     # Original runtime was verified before the gate. Leave the
                     # exact staged backup cancellable; no restart is attempted.
-                    self._write(j,"RESTART_PENDING","Dependency review required; cancel or resolve before restarting; "+str(exc))
+                    self._write(j,"RESTART_PENDING","Dependency review required; cancel or resolve before restarting; "+explain_rejection(exc))
                 else:self._write(j,"MANUAL_RECOVERY","Pending action halted; "+str(exc))
             return self.public_journal()
 

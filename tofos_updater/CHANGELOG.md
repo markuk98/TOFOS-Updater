@@ -1,3 +1,7 @@
+# V1.23 — staged
+
+Explain actual observed readiness/version and specific dependency and drift review requirements. No new runtime endpoints or changes to restart rules.
+
 # V1.22 — staged
 
 - Accessible eligible/review/blocked/up-to-date cards, compatible updates first; explicit reasons and earlier compatible releases remain visible.

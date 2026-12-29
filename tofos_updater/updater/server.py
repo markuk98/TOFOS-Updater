@@ -42,7 +42,7 @@ CSS="""
 body{margin:0;background:#151b25;color:#f3f6fa}main{max-width:1500px;margin:auto;padding:20px}.layout{display:grid;grid-template-columns:minmax(0,2fr) minmax(330px,1fr);gap:18px;align-items:start}.inventory{min-width:0}.side{position:sticky;top:12px;max-height:calc(100vh - 24px);overflow:auto;min-width:0}.side .panel{margin:0 0 12px}.events{max-height:35vh;overflow:auto;margin:8px 0}.event{border-bottom:1px solid #3d495c;padding:7px 0}.event small{display:block}.restart-banner{border-left:4px solid #fbd38d;padding:8px 12px;color:#fbd38d}.section-label{margin-top:24px} .affected{grid-column:1/-1}.status-output{overflow-wrap:anywhere}.status-drawer{margin:0;min-width:0}.status-summary{display:none}.card>*{min-width:0;overflow-wrap:anywhere}.release-card{grid-template-areas:"heading versions" "actions versions"}.card-heading{grid-area:heading}.card-versions{grid-area:versions}.card-actions{grid-area:actions}
 h1{font-size:1.8rem;margin:8px 0}h2{font-size:1.25rem;margin:18px 0 9px}p{line-height:1.5}
 .panel{background:#202a39;border:1px solid #3d495c;border-radius:10px;padding:16px;margin:12px 0}
-.message{border-left:4px solid #8ab4f8;padding:8px 12px;white-space:pre-wrap;background:#253449}
+.message{border-left:4px solid #8ab4f8;padding:8px 12px;white-space:pre-wrap;overflow-wrap:anywhere;background:#253449}
 .warn{color:#fbd38d}.muted{color:#b7c6d6}.good{color:#9ce0c1}.update-available{display:inline-flex;align-items:center;gap:5px;color:#7de0a5}
 button{font:inherit;padding:10px 15px;border:1px solid #7aa0d9;border-radius:8px;color:white;background:#34588c;cursor:pointer;margin:4px}
 a{color:#a9cfff}button.secondary{background:#273549}.badge{border-radius:5px;font-size:0.82rem;padding:3px 6px;background:#344256}
@@ -99,7 +99,7 @@ class Controller:
                     else:self.message=str(result.get("status") or result.get("phase") or "Completed") if isinstance(result,dict) else "Completed"
                     self._refresh()
             except Rejected as e:
-                with self.guard:self.message=str(e)
+                with self.guard:self.message=explain_rejection(e)
             except Exception:
                 with self.guard:self.message="Operation failed; inspect persistent transaction status. No automatic retry."
             finally:
@@ -206,8 +206,8 @@ class Controller:
                 return '<form method="post" action="">'+csrf+content+'<button '+('class="secondary" ' if secondary else '')+'name="action" value="'+esc(action)+'">'+esc(label)+'</button></form>'
             s=['<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>TOFOS Updater</title><style>',CSS,'</style>']
             if self.running:s.append('<meta http-equiv="refresh" content="4">')
-            s.append('</head><body><main><h1>TOFOS Updater · V1.22</h1><p class="muted">Private, version-pinned custom components</p><div class="layout"><section class="inventory">')
-            s.append('<div class="panel"><b>Core:</b> '+esc(v.get("core_version") or "Not checked")+' · '+esc(v.get("core_health"))+'<br><b>Mode:</b> '+('Writes enabled; approved releases only' if v.get("apply_enabled") else '<span class="warn">Read-only / file verification</span>')+'<p class="message">'+esc(self.message)+'</p>')
+            s.append('</head><body><main><h1>TOFOS Updater · V1.23</h1><p class="muted">Private, version-pinned custom components</p><div class="layout"><section class="inventory">')
+            s.append('<div class="panel"><b>Core:</b> '+esc(v.get("core_version") or "Not checked")+' · '+esc(v.get("core_health"))+'<br><b>Mode:</b> '+('Writes enabled; approved releases only' if v.get("apply_enabled") else '<span class="warn">Read-only / file verification</span>')+'<p class="message" role="status" aria-live="polite">'+esc(self.message)+'</p>')
             if self.running:s.append('<p class="warn">A job is running. You can leave this page. The independent App continues.</p>')
             else:
                 s.append(form("sync","Sync catalogue"))
@@ -358,7 +358,7 @@ class Controller:
                 "UNSUPPORTED_NO_RESTART_RELEASE":"Restart policy is unsupported.",
                 "HA_VERSION_NOT_VERIFIED":"This HA Core version has not been verified for this release.",
                 "RUNTIME_VERSION_AND_HEALTH_PROBE_REQUIRED":"A runtime version and health check is missing.",
-                "LOCAL_DRIFT_OR_UNKNOWN":"Installed files differ from a known catalogue release or are unknown.",
+                "LOCAL_DRIFT_OR_UNKNOWN":"Safety block: installed release identity is unknown or cannot be uniquely matched. Review the local file comparison; do not force an update.",
                 "ALREADY_INSTALLED":"This release is already installed on disk.",
                 "LINEAGE_NOT_APPROVED":"The installed release is not an approved upgrade baseline.",
                 "DOWNGRADE_OR_SAME":"Not a newer version.",
@@ -391,16 +391,16 @@ class Controller:
                         out+='<p class="muted">Compatible only within the eligible group; select it with its required companions.</p>'
                     elif r["id"] not in auto_ids:
                         why=excluded.get(r["id"]) or single_reason
-                        if why:out+='<p class="warn">Not automatically selected: '+esc(reason_help.get(why,why))+'</p>'
+                        if why:out+='<p class="warn">Not automatically selected: '+esc(single.get("explanation") if why==single_reason and single.get("explanation") else reason_help.get(why,why))+'</p>'
                     if single_reason and r["id"] not in auto_ids and single_reason!=excluded.get(r["id"]):
-                        out+='<p class="warn">Individual preview unavailable: '+esc(reason_help.get(single_reason,single_reason))+'</p>'
+                        out+='<p class="warn">Individual preview unavailable: '+esc(single.get("explanation") or reason_help.get(single_reason,single_reason))+'</p>'
                     if r.get("first_install"):out+='<p class="warn">'+esc(r["first_install"]["post_install"])+'</p>'
                     if r.get("unconfigured_install"):out+='<p class="warn">'+esc(r["unconfigured_install"]["post_install"])+'</p>'
                     if r.get("first_install") or r.get("unconfigured_install") or local:out+='<p class="warn"><b>Manual restart required</b> after installing this release.</p>' 
                     if r.get("local_baseline"):
                         diff=r["local_differences"]
                         out+='<p class="warn">Local files differ from the registered version. Exact backup and individual review required ('+esc(len(diff["extra"]))+' extra, '+esc(len(diff["missing"]))+' missing, '+esc(len(diff["modified"]))+' modified).</p>'
-                    if r.get("local_dependencies"):out+='<p class="warn">Local dependency files differ; check installed version and running health before updating.</p>'
+                    if r.get("local_dependencies"):out+='<p class="warn">Local dependency files differ: '+esc(", ".join(r["local_dependencies"]))+'. Review file comparisons and running health first.</p>'
                     if not self.running and v.get("apply_enabled") and clear_for_update and not p:
                         automatic=r["id"] in auto_ids
                         out+='<label class="batch-select"><input form="batch-selection" type="checkbox" name="selected" value="'+esc(r["id"])+'" data-batch-eligible="'+('yes' if automatic else 'no')+'"> Select '+esc(r["label"])+(' for batch' if automatic else ' for explicit review')+'</label><a href="#batch-controls">Review selected ↑</a>'
@@ -426,7 +426,8 @@ class Controller:
                         if r is latest:continue
                         s.append('<p><b>'+esc(r["available_label"])+'</b> · '+esc(r["status"])+'<br>'+esc(r["relationship"])+'</p>'+release_detail(r))
                     s.append('</details>')
-                s.append('</div><div class="card-actions">'+release_detail(latest)+(transaction_actions() if transaction_card==d else '')+'</div>')
+                context_error=self.message.startswith(("Safety block:","Review warning:","Explicit review required")) and d in self.message
+                s.append('</div><div class="card-actions">'+(('<p class="message" role="status" aria-live="polite">'+esc(self.message)+'</p>') if context_error else '')+release_detail(latest)+(transaction_actions() if transaction_card==d else '')+'</div>')
                 if d in file_reports:
                     fr=file_reports[d]
                     s.append('<details class="affected" id="local-files-'+esc(d)+'"><summary>Local file comparison ('+esc(len(fr["mismatches"]))+' differences)</summary>'+file_report_html(fr)+'</details>')
@@ -495,7 +496,7 @@ class Controller:
                 if j.get("phase")=="MANUAL_RECOVERY":s.append('<p class="warn">Stop. Backups and journal retained. Follow the out-of-band recovery guide; no restart loop.</p>')
             else:s.append('<p>No transaction yet.</p>')
             s.append('</div>')
-            s.append('<div class="panel status-output"><h2>Live output</h2><p class="message">'+esc(self.message)+'</p>')
+            s.append('<div class="panel status-output"><h2>Live output</h2><p class="message" role="status" aria-live="polite">'+esc(self.message)+'</p>')
             if file_reports:
                 s.append('<details id="inventory-file-log"><summary>Local file comparison log ('+esc(len(file_reports))+' components)</summary>')
                 for fr in file_reports.values():s.append(file_report_html(fr))
@@ -550,7 +551,7 @@ class Handler(BaseHTTPRequestHandler):
                 if action=="manage" and str(exc) in management_help:
                     message=management_help[str(exc)]
                 elif action in ("preview_all","preview_selected","preview_rollback","preview_pending_restart","preview_pending_restart_status","preview_pending_restart_top","preview_pending_cancel","preview_keep_degraded") and str(exc) not in {"CSRF_INVALID","ACTION_INVALID","PLAN_EXPIRED","RESTART_POLICY_INVALID","POST_FIELDS_INVALID"}:
-                    message={"ROLLBACK_DOMAINS_MUST_BE_SELECTED":"Reselect all affected components in Managed components before reviewing rollback.","FIRST_INSTALL_CONFIG_ENTRY_EXISTS":"A configuration entry exists. Preserve its settings and remove it only after review before attempting this file update or rollback.","CONFIG_ENTRY_REGISTRY_UNAVAILABLE":"Cannot verify the local configuration-entry registry; no file changes are authorised.","FIRST_INSTALL_SINGLE_ONLY":"Select every required first-install component explicitly in the combined plan, not Update All.","FIRST_INSTALL_EXPLICIT_RESTART_REQUIRED":"Review this first installation with an explicit restart.","LOCAL_BASELINE_SINGLE_ONLY":"Explicitly select every component in this local-folder batch.","LOCAL_BASELINE_EXPLICIT_RESTART_REQUIRED":"Review this local-folder update with an explicit restart."}.get(str(exc),str(exc))
+                    message=getattr(exc,"explanation",None) and explain_rejection(exc) or {"ROLLBACK_DOMAINS_MUST_BE_SELECTED":"Reselect all affected components in Managed components before reviewing rollback.","FIRST_INSTALL_CONFIG_ENTRY_EXISTS":"A configuration entry exists. Preserve its settings and remove it only after review before attempting this file update or rollback.","CONFIG_ENTRY_REGISTRY_UNAVAILABLE":"Cannot verify the local configuration-entry registry; no file changes are authorised.","FIRST_INSTALL_SINGLE_ONLY":"Select every required first-install component explicitly in the combined plan, not Update All.","FIRST_INSTALL_EXPLICIT_RESTART_REQUIRED":"Review this first installation with an explicit restart.","LOCAL_BASELINE_SINGLE_ONLY":"Explicitly select every component in this local-folder batch.","LOCAL_BASELINE_EXPLICIT_RESTART_REQUIRED":"Review this local-folder update with an explicit restart."}.get(str(exc),str(exc))
                 else:raise
                 with self.server.controller.guard:
                     self.server.controller._invalidate()

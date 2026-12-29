@@ -1,4 +1,4 @@
-# TOFOS Updater V1.22
+# TOFOS Updater V1.23
 
 Private, pinned TOFOS custom component updates, with verified downloads, explicit review, exact local backups, restart confirmation and rollback. The App is administered through Home Assistant's authenticated ingress and distributed via this App Store repository.
 
@@ -9,3 +9,5 @@ V1.21 revalidates reviewed dependency identities and reverse consumer contracts 
 
 
 V1.22 orders compatible updates first, then explicitly reviewed/manual and blocked newer releases. Select all eligible selects only the compatible ordinary review group; it does not submit, update or restart. Confirm the exact plan separately.
+
+V1.23 explains observed baseline/dependency health and exact next review steps without relaxing safety gates.
