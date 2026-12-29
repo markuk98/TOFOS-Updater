@@ -411,3 +411,75 @@ def build_plan(entries,installed,core,selected=None):
         done.add(domain);ordered.append(targets[domain])
     for d in sorted(targets,key=lambda d:(entries[targets[d]].get("install_order",0),d)):visit(d)
     return ordered
+
+
+def review_batch_choices(entries,installed,core):
+    """UI-only eligibility from current cached inventory, no service/file writes.
+
+    The engine's exact preview and apply still revalidate disk, runtime, source
+    and plan hash. Return an explicitly tickable safe group, and per-release
+    explanations. Multiple eligible versions of one domain are never selected
+    automatically. Do not turn a manual/controlled prerequisite into a hidden
+    automatic target.
+    """
+    choices={}
+    eligible_ids=[]
+    for ident,e in entries.items():
+        if not eligible(e,installed.get(e["domain"],{}),core):
+            choices.setdefault(e["domain"],[]).append(ident)
+            eligible_ids.append(ident)
+    eligible_ids.sort(key=lambda i:(entries[i].get("install_order",0),entries[i]["domain"],i))
+    individual={};excluded={};ordinary=[]
+    def controlled(ident):
+        e=entries[ident]
+        return bool(e.get("first_install") or e.get("unconfigured_install") or
+                    is_local_baseline(installed.get(e["domain"],{})) or
+                    any(is_local_baseline(installed.get(dep["domain"],{})) for dep in e["dependencies"]))
+    def review(ids):
+        try:
+            plan=build_plan(entries,installed,core,ids)
+            # Mirror the conservative unknown reverse-consumer gate in the
+            # activation review using only cached inventory metadata.
+            domains={entries[i]["domain"] for i in plan}
+            for d,row in installed.items():
+                if d in domains or row.get("state")=="ABSENT" or baseline_id(row) is not None:continue
+                try:
+                    candidates=[e for e in entries.values() if e["domain"]==d and
+                                version(e["manifest_version"])==version(row.get("installed_version"))]
+                except Rejected:candidates=[e for e in entries.values() if e["domain"]==d]
+                require(not any(dep["domain"] in domains for e in candidates for dep in e["dependencies"]),
+                        "INSTALLED_CONSUMER_DEPENDENCY_UNPROVEN")
+            return plan,None
+        except Rejected as exc:return [],str(exc)
+    for ident in eligible_ids:
+        plan,reason=review([ident])
+        individual[ident]={"ids":plan,"reason":reason}
+        if controlled(ident):
+            excluded[ident]="EXPLICIT_REVIEW_REQUIRED"
+        elif len(choices[entries[ident]["domain"]])!=1:
+            excluded[ident]="MULTIPLE_ELIGIBLE_RELEASES"
+        else:ordinary.append(ident)
+    ordinary_set=set(ordinary)
+    def automatic_review(ids):
+        plan,reason=review(ids)
+        if reason:return [],reason
+        if not set(plan)<=ordinary_set:return [],"AUTOMATIC_DEPENDENCY_REQUIRES_EXPLICIT_REVIEW"
+        return plan,None
+    selected=[]
+    if ordinary:
+        selected,reason=automatic_review(ordinary)
+        if reason:
+            # All-or-nothing first, then a deterministic safe subset. Revisit
+            # previously rejected providers after a compatible consumer group
+            # was included; bounded passes, not exponential search.
+            selected=[]
+            for _ in range(2):
+                before=set(selected)
+                for ident in ordinary:
+                    if ident in selected:continue
+                    result,why=automatic_review([*selected,ident])
+                    if why:excluded[ident]=why
+                    else:selected=result
+                if set(selected)==before:break
+        for ident in selected:excluded.pop(ident,None)
+    return {"ids":selected,"individual":individual,"excluded":excluded}

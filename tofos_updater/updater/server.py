@@ -53,6 +53,16 @@ dialog.restart-confirmation{position:fixed;inset:0;margin:auto;width:min(92vw,47
 @media(max-width:900px){dialog.restart-confirmation form{display:block}
 main{padding:10px;max-width:100%}h1{font-size:1.5rem;margin:4px 0}h2{font-size:1.15rem}.layout{display:flex;flex-direction:column;gap:6px}.inventory{width:100%}.side{order:-1;top:0;width:100%;max-height:65vh;overflow:auto;background:#151b25;z-index:2;padding:4px 0}.status-summary{display:list-item;position:sticky;top:0;z-index:1;min-height:44px;padding:12px;background:#202a39;border:1px solid #3d495c;border-radius:10px;overflow-wrap:anywhere}.status-drawer[open] .status-summary{margin-bottom:8px}.side .panel{margin:0 0 8px}.events{max-height:30vh}.card{grid-template-columns:minmax(0,1fr);padding:14px 0;gap:4px}.release-card{grid-template-areas:"heading" "versions" "actions"}.card-versions{padding:8px 10px;background:#182332;border-radius:6px}.panel{padding:12px;max-width:100%}.inline-review{margin:8px 0;padding:10px}button{min-height:44px;width:100%;margin:4px 0;white-space:normal}label{min-height:44px;padding:8px 0;line-height:1.5}summary:not(.status-summary){min-height:38px;padding:8px 0}pre{font-size:.78rem;padding:8px;max-width:100%;max-height:45vh}code, small{overflow-wrap:anywhere}
 }
+/* Eligible/blocked/review states remain legible without colour. HA theme
+   variables are respected if supplied; the ingress iframe otherwise follows
+   system light/dark preference with high-contrast fallbacks. */
+:root{--u-page:var(--primary-background-color,#151b25);--u-text:var(--primary-text-color,#f3f6fa);--u-panel:var(--card-background-color,#202a39);--u-muted:var(--secondary-text-color,#b7c6d6);--u-border:var(--divider-color,#3d495c);--u-link:#a9cfff;--u-approved:#9ce0c1;--u-warn:#fbd38d;--u-current:#202a39;--u-eligible:#19382c;--u-eligible-line:#7de0a5;--u-blocked:#39282b;--u-blocked-line:#efadad;--u-review:#383120;--u-review-line:#fbd38d;--u-card-detail:#182332;--u-message:#253449;--u-secondary:#273549;--u-secondary-text:#fff;--u-badge:#344256}
+@media(prefers-color-scheme:light){:root{--u-page:var(--primary-background-color,#f3f5f8);--u-text:var(--primary-text-color,#162435);--u-panel:var(--card-background-color,#fff);--u-muted:var(--secondary-text-color,#40536a);--u-border:var(--divider-color,#c3cdd8);--u-link:#184e9b;--u-approved:#135b3b;--u-warn:#714600;--u-current:#f7f9fc;--u-eligible:#e5f5ea;--u-eligible-line:#187743;--u-blocked:#fce9e9;--u-blocked-line:#a12e35;--u-review:#fff2d8;--u-review-line:#9a6700;--u-card-detail:#f1f5fa;--u-message:#e5eefc;--u-secondary:#e3eaf4;--u-secondary-text:#162435;--u-badge:#dfe7f1}}
+body{background:var(--u-page);color:var(--u-text)}.panel,.status-summary,dialog.restart-confirmation{background:var(--u-panel);color:var(--u-text);border-color:var(--u-border)}.side{background:var(--u-page)}.message{background:var(--u-message)}.event{border-color:var(--u-border)}.muted{color:var(--u-muted)}.good,.update-available{color:var(--u-approved)}.warn,.restart-banner{color:var(--u-warn)}a,summary{color:var(--u-link)}pre{background:var(--u-card-detail);color:var(--u-text)}button.secondary{background:var(--u-secondary);color:var(--u-secondary-text)}.badge{background:var(--u-badge);color:var(--u-text)}
+.release-card{border:1px solid var(--u-border);border-inline-start:5px solid var(--u-border);border-radius:10px;margin:9px 0;padding:12px;background:var(--u-current)}.release-card.card-eligible{background:var(--u-eligible);border-inline-start-color:var(--u-eligible-line)}.release-card.card-blocked{background:var(--u-blocked);border-inline-start-color:var(--u-blocked-line)}.release-card.card-review{background:var(--u-review);border-inline-start-color:var(--u-review-line)}
+.release-status{display:inline-flex;align-items:baseline;gap:.35em;font-weight:700;line-height:1.45}.status-eligible{color:var(--u-approved)}.status-blocked{color:var(--u-blocked-line)}.status-review{color:var(--u-warn)}.status-current{color:var(--u-muted)}.batch-master{font-weight:700;display:flex;align-items:center;gap:8px;min-height:44px}.batch-master input{flex-shrink:0}.batch-count{margin:4px 0}.batch-note{margin:4px 0}button:focus-visible,input:focus-visible,a:focus-visible,summary:focus-visible{outline:3px solid var(--u-link);outline-offset:2px}
+@media(max-width:900px){.release-card{padding:12px;gap:6px}.release-card .card-versions{background:var(--u-card-detail);color:var(--u-text)}}
+
 """
 # Exact static script permitted by hash. No network/credentials/HTML injection.
 SCROLL_JS="""(()=>{const k='tofos-updater-scroll:'+location.pathname;try{const raw=sessionStorage.getItem(k);let saved={y:Number(raw)||0,open:[]};try{const obj=JSON.parse(raw);if(obj&&typeof obj==='object')saved=obj}catch(_){};const details=()=>Array.from(document.querySelectorAll('details[id]'));const open=new Set(Array.isArray(saved.open)?saved.open:[]);details().forEach(d=>{d.open=open.has(d.id)});let anchor=document.querySelector('meta[http-equiv=refresh]')?saved.anchor||null:null;requestAnimationFrame(()=>{const el=saved.anchor&&document.getElementById(saved.anchor.id);window.scrollTo(0,el?window.scrollY+el.getBoundingClientRect().top-saved.anchor.top:Number(saved.y)||0)});const save=()=>{if(anchor){const el=document.getElementById(anchor.id);anchor=el?{id:anchor.id,top:el.getBoundingClientRect().top}:null}sessionStorage.setItem(k,JSON.stringify({y:window.scrollY,open:details().filter(d=>d.open).map(d=>d.id),anchor}))};document.addEventListener('submit',e=>{const card=e.target&&e.target.closest('.card[id]');anchor=card?{id:card.id,top:card.getBoundingClientRect().top}:null;save()});window.addEventListener('pagehide',save);}catch(_){}})();"""
@@ -61,6 +71,8 @@ SCRIPT_HASH=base64.b64encode(hashlib.sha256(SCROLL_JS.encode()).digest()).decode
 RESPONSIVE_HASH=base64.b64encode(hashlib.sha256(RESPONSIVE_JS.encode()).digest()).decode()
 CONFIRM_JS="""(()=>{const d=document.getElementById('restart-confirmation');if(!d)return;try{if(typeof d.showModal==='function'){d.removeAttribute('open');d.showModal()}}catch(_){d.setAttribute('open','')}d.addEventListener('cancel',e=>{e.preventDefault();const f=d.querySelector('form.restart-cancel');if(f)f.requestSubmit()})})();"""
 CONFIRM_HASH=base64.b64encode(hashlib.sha256(CONFIRM_JS.encode()).digest()).decode()
+BATCH_JS="""(()=>{const master=document.getElementById('select-all-eligible'),info=document.getElementById('batch-selection-count');if(!master||!info)return;const all=Array.from(document.querySelectorAll('input[type=checkbox][form="batch-selection"][name="selected"]')),eligible=all.filter(x=>x.dataset.batchEligible==='yes');const refresh=()=>{const n=eligible.filter(x=>x.checked).length;master.checked=eligible.length>0&&n===eligible.length;master.indeterminate=n>0&&n<eligible.length;info.textContent=all.filter(x=>x.checked).length+' selected · '+eligible.length+' eligible for automatic selection'};master.addEventListener('change',()=>{if(master.checked)all.forEach(x=>{x.checked=eligible.includes(x)});else eligible.forEach(x=>{x.checked=false});refresh()});all.forEach(x=>x.addEventListener('change',refresh));refresh()})();"""
+BATCH_HASH=base64.b64encode(hashlib.sha256(BATCH_JS.encode()).digest()).decode()
 class Controller:
     def __init__(self,engine):
         self.engine=engine;self.csrf=secrets.token_urlsafe(32);self.guard=threading.RLock()
@@ -143,7 +155,13 @@ class Controller:
                     preview=self.engine.rollback_preview()
                     self.preview={"kind":"rollback",**preview}
                 else:
-                    preview=self.engine.preview(None if action=="preview_all" else params.get("selected",[]),auto_restart=auto_restart)
+                    ids=params.get("selected",[])
+                    if action=="preview_all":
+                        self.engine.refresh_inventory()
+                        ids=review_batch_choices(self.engine.entries,self.engine.installed,self.engine.core)["ids"]
+                        require(bool(ids),"NO_AUTOMATIC_BATCH_AVAILABLE")
+                    preview=self.engine.preview(ids,auto_restart=auto_restart)
+                    if action=="preview_all":require(set(preview["ids"])==set(ids),"BATCH_SELECTION_CHANGED_REVIEW")
                     self.preview={"kind":"apply",**preview}
                 self.preview_token=secrets.token_urlsafe(32);self.preview_at=time.monotonic();self.message="Review the exact plan before confirming."
                 return
@@ -188,7 +206,7 @@ class Controller:
                 return '<form method="post" action="">'+csrf+content+'<button '+('class="secondary" ' if secondary else '')+'name="action" value="'+esc(action)+'">'+esc(label)+'</button></form>'
             s=['<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>TOFOS Updater</title><style>',CSS,'</style>']
             if self.running:s.append('<meta http-equiv="refresh" content="4">')
-            s.append('</head><body><main><h1>TOFOS Updater · V1.21</h1><p class="muted">Private, version-pinned custom components</p><div class="layout"><section class="inventory">')
+            s.append('</head><body><main><h1>TOFOS Updater · V1.22</h1><p class="muted">Private, version-pinned custom components</p><div class="layout"><section class="inventory">')
             s.append('<div class="panel"><b>Core:</b> '+esc(v.get("core_version") or "Not checked")+' · '+esc(v.get("core_health"))+'<br><b>Mode:</b> '+('Writes enabled; approved releases only' if v.get("apply_enabled") else '<span class="warn">Read-only / file verification</span>')+'<p class="message">'+esc(self.message)+'</p>')
             if self.running:s.append('<p class="warn">A job is running. You can leave this page. The independent App continues.</p>')
             else:
@@ -204,15 +222,29 @@ class Controller:
             def newest(rows):
                 ordered=sorted_releases(rows)
                 return next((r for r in ordered if r["status"]!="withdrawn"),ordered[0])
-            def display_order(item):
-                d,rows=item
-                r=newest(rows)
-                # UI ordering only; compatibility/approval and planner never use this.
-                available=r["relationship"]=="Newer release available" and r["status"]!="withdrawn"
-                return (not available,(discovered.get(d,{}).get("name") or r["name"]).casefold(),d)
+            def release_kind(r):
+                if r["relationship"]=="Up to date (files verified)":return "current"
+                if r["status"]=="withdrawn":return "current"
+                if r["reasons"]:return "blocked"
+                if r.get("first_install") or r.get("unconfigured_install") or r.get("local_baseline") or r.get("local_dependencies"):
+                    return "review"
+                if r["id"] in auto_ids or individual.get(r["id"],{}).get("ids"):return "eligible"
+                return "blocked"
+            def card_kind(rows):
+                latest=newest(rows)
+                if latest["relationship"]=="Newer release available" and latest["status"]!="withdrawn":
+                    kinds={release_kind(r) for r in rows if r["status"]!="withdrawn" and r["relationship"]=="Newer release available"}
+                    return next((k for k in ("eligible","review","blocked") if k in kinds),"blocked")
+                if latest.get("local_state")=="ABSENT" and not latest["reasons"]:return "review"
+                return "current" if latest["relationship"]=="Up to date (files verified)" else "review" if latest["relationship"]=="Version matches; files not verified" else "current"
             def relationship_label(r):
-                if r["relationship"]=="Newer release available" and r["status"]!="withdrawn":
-                    return '<b class="good update-available"><span aria-hidden="true">⬆</span> Newer release available</b>'
+                kind=release_kind(r)
+                newer=r["relationship"]=="Newer release available" and r["status"]!="withdrawn"
+                if newer:
+                    icon,label={"eligible":("⬆","Eligible to review"),"review":("◐","Explicit review required"),"blocked":("!","Blocked")}.get(kind,("–","Unavailable"))
+                    return '<b class="release-status status-'+kind+'"><span aria-hidden="true">'+icon+'</span> Newer release available · '+label+'</b>'
+                if r["relationship"]=="Up to date (files verified)":
+                    return '<b class="release-status status-current"><span aria-hidden="true">✓</span> '+esc(r["relationship"])+'</b>'
                 return '<b>'+esc(r["relationship"])+'</b>'
             discovered={r["domain"]:r for r in v.get("discovered",[])}
             selected=set(v.get("managed_domains",[]));selectable=set(v.get("selectable_domains",[]))
@@ -235,14 +267,18 @@ class Controller:
             manage.append('</div>')
             s.append('<h2>Component releases</h2><div class="panel">')
             if not grouped:s.append('<p>No catalogue loaded yet.</p>')
-            eligible_rows=[];manual_rows=[]
+            assessment=review_batch_choices(self.engine.entries,self.engine.installed,self.engine.core) if self.engine.catalogue is not None else {"ids":[],"individual":{},"excluded":{}}
+            auto_ids=set(assessment["ids"]);individual=assessment["individual"];excluded=assessment["excluded"]
             p=self.preview if not self.running else None
             batch_available=not self.running and v.get("apply_enabled") and clear_for_update and not p
             batch_rows=[r for r in v.get("releases",[]) if not r["reasons"]]
             if batch_available and batch_rows:
                 s.append('<div class="panel batch-controls" id="batch-controls"><h2>Review selected releases together</h2><p class="muted">Tick the releases on their cards, then preview all selected. Choose restart policy on the final reviewed plan, not here.</p>')
+                if auto_ids:
+                    s.append('<label class="batch-master"><input id="select-all-eligible" type="checkbox" aria-describedby="batch-selection-help"> Select all eligible</label><p id="batch-selection-help" class="muted batch-note">Selects only the '+str(len(auto_ids))+' jointly compatible ordinary releases. Replaces any manual selection; no files are changed. Other releases need explicit review.</p><p id="batch-selection-count" class="muted batch-count" aria-live="polite">0 selected · '+str(len(auto_ids))+' eligible for automatic selection</p>')
+                else:s.append('<p class="muted">No automatic selection is safe. Review individual releases and any required dependency group explicitly.</p>')
                 s.append(form("preview_selected","Preview selected",secondary=False).replace('<form method="post"','<form id="batch-selection" method="post"',1))
-                if any(not r.get("first_install") and not r.get("unconfigured_install") and not r.get("local_baseline") and not r.get("local_dependencies") for r in batch_rows):
+                if auto_ids:
                     s.append(form("preview_all","Preview Update All",secondary=True))
                 s.append('</div>')
             def single_card(versions):
@@ -326,10 +362,21 @@ class Controller:
                 "ALREADY_INSTALLED":"This release is already installed on disk.",
                 "LINEAGE_NOT_APPROVED":"The installed release is not an approved upgrade baseline.",
                 "DOWNGRADE_OR_SAME":"Not a newer version.",
-                "LOCAL_VERSION_INVALID":"Installed version could not be read."
+                "LOCAL_VERSION_INVALID":"Installed version could not be read.",
+                "EXPLICIT_REVIEW_REQUIRED":"First installation, files-only or local file differences require explicit review and restart.",
+                "MULTIPLE_ELIGIBLE_RELEASES":"More than one eligible version; choose an exact release manually.",
+                "AUTOMATIC_DEPENDENCY_REQUIRES_EXPLICIT_REVIEW":"A required dependency is not eligible for automatic selection; select the exact group manually.",
+                "DEPENDENCY_UNAVAILABLE":"Required dependency version is unavailable or ambiguous; review the exact dependency group.",
+                "DEPENDENCY_CONFLICT":"Selected releases require incompatible dependency versions.",
+                "INSTALLED_CONSUMER_DEPENDENCY_CONFLICT":"An installed consumer does not accept this update; review compatible consumer versions together.",
+                "INSTALLED_CONSUMER_DEPENDENCY_UNPROVEN":"An installed consumer's dependency compatibility cannot be proven.",
+                "FIRST_INSTALL_SINGLE_ONLY":"Select every required first-install release explicitly in one reviewed plan.",
+                "LOCAL_BASELINE_SINGLE_ONLY":"Local file differences require an explicitly selected plan.",
+                "SELECTION_INVALID":"This selection exceeds the supported batch size or is otherwise invalid.",
+                "DEPENDENCY_CYCLE":"Dependency cycle; review catalogue contracts before applying.",
+                "TWO_RELEASES_ONE_DOMAIN":"Choose one release per component."
             }
             def release_detail(r):
-                nonlocal eligible_rows
                 out='<div><p class="muted">'+esc(r["notes"])+'</p><small class="muted">Source: '+esc(r.get("source_repository",REPO))+'</small>'
                 if r["reasons"]:
                     if r["relationship"]=="Newer release available" or r.get("local_state")=="ABSENT":
@@ -337,9 +384,16 @@ class Controller:
                     out+='<details id="eligibility-'+esc(r["id"])+'"><summary>Technical eligibility details</summary><small class="warn">'+esc(", ".join(r["reasons"]))+'</small></details>' 
                 else:
                     local=r.get("local_baseline") or r.get("local_dependencies")
-                    manual_rows.append(r)
-                    if not r.get("first_install") and not r.get("unconfigured_install") and not local:eligible_rows.append(r)
-                    out+='<span class="good">'+('Approved for files-only install' if r.get("unconfigured_install") else 'Approved for individual first installation' if r.get("first_install") else 'Approved compatible update')+'</span>'
+                    single=individual.get(r["id"],{});single_reason=single.get("reason")
+                    kind=release_kind(r)
+                    out+='<span class="'+('good' if kind=="eligible" else "warn")+'">'+('Approved for files-only install' if r.get("unconfigured_install") else 'Approved for individual first installation' if r.get("first_install") else 'Approved compatible update' if kind=="eligible" else 'Catalogue approval; explicit dependency review required')+'</span>'
+                    if r["id"] in auto_ids and single_reason:
+                        out+='<p class="muted">Compatible only within the eligible group; select it with its required companions.</p>'
+                    elif r["id"] not in auto_ids:
+                        why=excluded.get(r["id"]) or single_reason
+                        if why:out+='<p class="warn">Not automatically selected: '+esc(reason_help.get(why,why))+'</p>'
+                    if single_reason and r["id"] not in auto_ids and single_reason!=excluded.get(r["id"]):
+                        out+='<p class="warn">Individual preview unavailable: '+esc(reason_help.get(single_reason,single_reason))+'</p>'
                     if r.get("first_install"):out+='<p class="warn">'+esc(r["first_install"]["post_install"])+'</p>'
                     if r.get("unconfigured_install"):out+='<p class="warn">'+esc(r["unconfigured_install"]["post_install"])+'</p>'
                     if r.get("first_install") or r.get("unconfigured_install") or local:out+='<p class="warn"><b>Manual restart required</b> after installing this release.</p>' 
@@ -348,8 +402,10 @@ class Controller:
                         out+='<p class="warn">Local files differ from the registered version. Exact backup and individual review required ('+esc(len(diff["extra"]))+' extra, '+esc(len(diff["missing"]))+' missing, '+esc(len(diff["modified"]))+' modified).</p>'
                     if r.get("local_dependencies"):out+='<p class="warn">Local dependency files differ; check installed version and running health before updating.</p>'
                     if not self.running and v.get("apply_enabled") and clear_for_update and not p:
-                        out+='<label class="batch-select"><input form="batch-selection" type="checkbox" name="selected" value="'+esc(r["id"])+'"> Select '+esc(r["label"])+' for batch</label><a href="#batch-controls">Review selected ↑</a>'
-                        out+=form("preview_selected","Preview install" if r.get("local_state")=="ABSENT" else "Preview update",'<input type="hidden" name="selected" value="'+esc(r["id"])+'">',False)
+                        automatic=r["id"] in auto_ids
+                        out+='<label class="batch-select"><input form="batch-selection" type="checkbox" name="selected" value="'+esc(r["id"])+'" data-batch-eligible="'+('yes' if automatic else 'no')+'"> Select '+esc(r["label"])+(' for batch' if automatic else ' for explicit review')+'</label><a href="#batch-controls">Review selected ↑</a>'
+                        if not single_reason:
+                            out+=form("preview_selected","Preview install" if r.get("local_state")=="ABSENT" else "Preview update",'<input type="hidden" name="selected" value="'+esc(r["id"])+'">',False)
                     elif not v.get("apply_enabled"):out+='<p class="warn">Enable production updates in App Configuration to preview this release.</p>'
                 if not self.running and clear_for_update and not p and r["status"] in ("staging","candidate","approved") and "DOMAIN_NOT_ALLOWED" not in r["reasons"]:
                     out+=form("download","Verify release files",'<input type="hidden" name="id" value="'+esc(r["id"])+'">',True)
@@ -360,7 +416,10 @@ class Controller:
                 rows=sorted_releases(rows)
                 latest=newest(rows)
                 name=discovered.get(d,{}).get("name") or latest["name"]
-                s.append('<div class="card release-card" id="cc-'+esc(d)+'"><div class="card-heading"><b>'+esc(name)+'</b> <span class="badge">'+esc(latest["status"])+'</span><br><span class="muted">'+('Managed' if d in selected else 'Not managed')+'</span><br><code>'+esc(d)+'</code></div><div class="card-versions">Installed on disk: '+esc(latest["installed_label"] or "Not installed / unknown")+'<br>Latest catalogue: '+esc(latest["available_label"])+'<br>'+(relationship_label(latest) if d in selected else esc(latest["relationship"]))+'<br>')
+                kind=card_kind(rows) if d in selected else "current"
+                s.append('<div class="card release-card card-'+kind+'" id="cc-'+esc(d)+'"><div class="card-heading"><b>'+esc(name)+'</b> <span class="badge">'+esc(latest["status"])+'</span><br><span class="muted">'+('Managed' if d in selected else 'Not managed')+'</span><br><code>'+esc(d)+'</code></div><div class="card-versions">Installed on disk: '+esc(latest["installed_label"] or "Not installed / unknown")+'<br>Latest catalogue: '+esc(latest["available_label"])+'<br>'+(relationship_label(latest) if d in selected else esc(latest["relationship"]))+'<br>')
+                if kind=="eligible" and release_kind(latest)!="eligible":
+                    s.append('<p class="release-status status-eligible"><span aria-hidden="true">⬆</span> Earlier compatible release available below</p>')
                 if len(rows)>1:
                     s.append('<details id="older-'+esc(d)+'"><summary>Older catalogue releases ('+str(len(rows)-1)+')</summary>')
                     for r in rows:
@@ -394,6 +453,8 @@ class Controller:
                 latest=newest(rows)
                 key="unmanaged" if d not in selected else "pending" if pending and d in rollback_domains else "updates" if latest["relationship"]=="Newer release available" and latest["status"]!="withdrawn" else "install" if latest.get("local_state")=="ABSENT" and latest.get("unconfigured_install") and not latest["reasons"] else "managed"
                 categories[key].append((d,rows))
+            categories["updates"].sort(key=lambda item:({"eligible":0,"review":1,"blocked":2,"current":3}[card_kind(item[1])],
+                (discovered.get(item[0],{}).get("name") or newest(item[1])["name"]).casefold(),item[0]))
             if p and review_card is None and p["kind"]=="apply":render_review()
             for key,label in (("updates","Managed with updates"),("pending","Restart pending"),("install","Available to install"),("managed","Managed"),("unmanaged","Unmanaged")):
                 if key in ("updates","pending","install") and not categories[key]:continue
@@ -445,7 +506,7 @@ class Controller:
                     s.append('<div class="event"><b>'+esc(event.get("phase"))+'</b><small>'+esc(event.get("utc"))+'</small>'+esc(event.get("detail"))+'</div>')
                 s.append('</div><details id="full-journal"><summary>Full transaction journal</summary><pre>'+rowtext(j)+'</pre></details>')
             else:s.append('<p class="muted">Waiting for a transaction.</p>')
-            s.append('</div></details></aside></div><p class="muted">Staging build. Sync does not modify HA. Runtime checks are not functional acceptance.</p></main><script>'+RESPONSIVE_JS+'</script><script>'+SCROLL_JS+'</script><script>'+CONFIRM_JS+'</script></body></html>')
+            s.append('</div></details></aside></div><p class="muted">Staging build. Sync does not modify HA. Runtime checks are not functional acceptance.</p></main><script>'+RESPONSIVE_JS+'</script><script>'+SCROLL_JS+'</script><script>'+CONFIRM_JS+'</script><script>'+BATCH_JS+'</script></body></html>')
             return "".join(s).encode()
 
 class Handler(BaseHTTPRequestHandler):
@@ -461,7 +522,7 @@ class Handler(BaseHTTPRequestHandler):
         self.send_response(code)
         self.send_header("Content-Type",typ);self.send_header("Content-Length",str(len(content)))
         self.send_header("Cache-Control","no-store");self.send_header("X-Content-Type-Options","nosniff")
-        self.send_header("Content-Security-Policy","default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; script-src 'sha256-"+SCRIPT_HASH+"' 'sha256-"+RESPONSIVE_HASH+"' 'sha256-"+CONFIRM_HASH+"'; base-uri 'none'; frame-ancestors 'self'")
+        self.send_header("Content-Security-Policy","default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; script-src 'sha256-"+SCRIPT_HASH+"' 'sha256-"+RESPONSIVE_HASH+"' 'sha256-"+CONFIRM_HASH+"' 'sha256-"+BATCH_HASH+"'; base-uri 'none'; frame-ancestors 'self'")
         self.send_header("Referrer-Policy","no-referrer");self.end_headers()
         self.wfile.write(content)
     def do_GET(self):

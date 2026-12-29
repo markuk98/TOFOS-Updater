@@ -1,3 +1,8 @@
+# V1.22 — staged
+
+- Accessible eligible/review/blocked/up-to-date cards, compatible updates first; explicit reasons and earlier compatible releases remain visible.
+- Select all eligible selects only the explicit, jointly compatible ordinary review group. Preview Update All uses the same safe group; no automatic apply or restart.
+
 # V1.21 — staged
 
 - Freeze reviewed dependency graphs and exact external dependency/known reverse consumer identities; revalidate before restart and external activation completion. Unproven legacy pending dependency graphs require cancellation/review; no extra restart.
