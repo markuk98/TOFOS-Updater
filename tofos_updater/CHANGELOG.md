@@ -1,3 +1,7 @@
+# V1.21 — staged
+
+- Freeze reviewed dependency graphs and exact external dependency/known reverse consumer identities; revalidate before restart and external activation completion. Unproven legacy pending dependency graphs require cancellation/review; no extra restart.
+
 # V1.20 — staged
 
 - Verify exact prefixed TOFOS runtime sensor IDs and narrowly typed Solar/Settled legacy baseline readiness with strict fail-closed checks.

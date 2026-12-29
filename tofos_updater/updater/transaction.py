@@ -206,6 +206,124 @@ class Engine:
                 return "UNCONFIGURED_ORIGINAL_VERIFIED"
             except (Rejected,OSError):return "UNCONFIGURED_NOT_VERIFIED"
         return self.supervisor.runtime_probe(o["target_probe"] if target else o["original_probe"],cfg,boundary)
+    @staticmethod
+    def _dependency_graph(entry):
+        return {d["domain"]:{"required_version":d["required_version"],
+                              "compatible_versions":sorted(d.get("compatible_versions",[]))}
+                for d in entry["dependencies"]}
+
+    def _dependency_identity(self,domain,row):
+        ident=baseline_id(row)
+        require(ident in self.entries,"PENDING_DEPENDENCY_BASELINE_UNPROVEN:"+domain)
+        base=self.entries[ident]
+        tree=scan_tree(self.live/domain)
+        require(tree is not None and fingerprint(tree)==row.get("fingerprint"),
+                "PENDING_DEPENDENCY_CHANGED:"+domain)
+        # Cache creation is not a source change; retain actual bytes and modes
+        # of every non-cache file, including explicitly reviewed local drift.
+        code_tree={p:r for p,r in tree.items() if not is_cache(p)}
+        return {"baseline_id":ident,"state":row["state"],
+                "fingerprint":fingerprint(code_tree),
+                "source_commit":base["source_commit"],"source_root":base["source_root"],
+                "source_repository":base.get("source_repo",REPO),
+                "release_identity":hash_bytes(canonical(release_identity(base)))}
+
+    def _dependency_review(self,ids,installed):
+        """Build selected graph and exact direct/reverse evidence, no writes."""
+        targets={self.entries[i]["domain"]:self.entries[i] for i in ids}
+        selected={d:{"release_id":e["id"],"dependencies":self._dependency_graph(e),
+                     "source_root":e["source_root"]} for d,e in targets.items()}
+        external={}
+        for d,e in targets.items():
+            for dep in e["dependencies"]:
+                dd=dep["domain"];accepted=dependency_versions(dep)
+                if dd in targets:
+                    require(targets[dd]["manifest_version"] in accepted,
+                            "PENDING_DEPENDENCY_SELECTED_CONFLICT:"+dd)
+                    continue
+                row=installed.get(dd,{})
+                require(baseline_id(row) in {dd+"@"+v for v in accepted},
+                        "PENDING_DEPENDENCY_CHANGED:"+dd)
+                if dd not in external:external[dd]=self._dependency_identity(dd,row)
+        reverse={}
+        for domain,row in installed.items():
+            if domain in targets or row.get("state")=="ABSENT":continue
+            base=self.entries.get(baseline_id(row))
+            if base is None:
+                # A version-matched but ambiguous/unverified catalogue consumer
+                # cannot establish compatibility with a selected provider.
+                try:
+                    candidates=[e for e in self.entries.values() if e["domain"]==domain and
+                                version(e["manifest_version"])==version(row.get("installed_version"))]
+                except Rejected:candidates=[e for e in self.entries.values() if e["domain"]==domain]
+                require(not any(dep["domain"] in targets for e in candidates for dep in e["dependencies"]),
+                        "PENDING_DEPENDENCY_REVERSE_UNPROVEN:"+domain)
+                continue
+            related={dd:graph for dd,graph in self._dependency_graph(base).items() if dd in targets}
+            if not related:continue
+            for dd,dep in related.items():
+                require(targets[dd]["manifest_version"] in dependency_versions(dep),
+                        "PENDING_DEPENDENCY_REVERSE_CONFLICT:"+domain)
+            reverse[domain]={"identity":self._dependency_identity(domain,row),"dependencies":related}
+        return {"schema":1,"targets":selected,"external":external,"reverse":reverse}
+
+    @staticmethod
+    def _new_reverse_rollback_compatible(domain,record,j):
+        original={v["domain"]:v.get("from") for v in j["versions"]}
+        for dd,dep in record["dependencies"].items():
+            was=original.get(dd)
+            # A newly appearing consumer must also tolerate the exact original
+            # provider version, otherwise recovery could remove its dependency.
+            try:
+                compatible=was is not None and version(was) in {version(v) for v in dependency_versions(dep)}
+            except Rejected:compatible=False
+            require(compatible,"PENDING_DEPENDENCY_REVERSE_ROLLBACK_CONFLICT:"+domain)
+
+    def _validate_pending_dependencies(self,j):
+        selected=[o["release_id"] for o in j["owners"]]
+        # Verify swapped targets themselves still have their precise registered
+        # identity; normal running/activation checks are separate.
+        self._pending_files(j)
+        for o in j["owners"]:
+            row=self.installed.get(o["domain"],{})
+            require(row.get("state")=="MATCHED" and row.get("match_id")==o["release_id"],
+                    "PENDING_DEPENDENCY_TARGET_UNPROVEN:"+o["domain"])
+        current=self._dependency_review(selected,self.installed)
+        if "dependency_review" not in j:
+            # Legacy V1.20 pending journals lack reviewed fingerprints. Only
+            # reconstruct an unchanged catalogue, unambiguous exact baseline
+            # dependency graph; old local-drift or alternative versions need
+            # cancellation/review, never an inferred approval.
+            require(self.catalogue==j.get("catalogue"),
+                    "PENDING_DEPENDENCY_LEGACY_REVIEW_REQUIRED")
+            require(not any(v.get("local_dependencies") for v in j["versions"]),
+                    "PENDING_DEPENDENCY_LEGACY_REVIEW_REQUIRED")
+            for e in current["targets"].values():
+                for dd,dep in e["dependencies"].items():
+                    if dd in current["external"]:
+                        require(len(dependency_versions(dep))==1,
+                                "PENDING_DEPENDENCY_LEGACY_REVIEW_REQUIRED:"+dd)
+            require(all(x["state"]=="MATCHED" for x in current["external"].values()) and
+                    all(x["identity"]["state"]=="MATCHED" for x in current["reverse"].values()),
+                    "PENDING_DEPENDENCY_LEGACY_REVIEW_REQUIRED")
+            for domain,record in current["reverse"].items():self._new_reverse_rollback_compatible(domain,record,j)
+            j["dependency_review"]=current
+            return
+        reviewed=j["dependency_review"]
+        require(isinstance(reviewed,dict) and reviewed.get("schema")==1 and
+                set(reviewed)==set(current) and isinstance(reviewed.get("reverse"),dict),
+                "PENDING_DEPENDENCY_REVIEW_INVALID")
+        require(reviewed.get("targets")==current["targets"],"PENDING_DEPENDENCY_GRAPH_CHANGED")
+        require(reviewed.get("external")==current["external"],"PENDING_DEPENDENCY_CHANGED")
+        for domain,record in reviewed["reverse"].items():
+            require(current["reverse"].get(domain)==record,
+                    "PENDING_DEPENDENCY_REVERSE_CHANGED:"+domain)
+        for domain,record in current["reverse"].items():
+            if domain not in reviewed["reverse"]:
+                require(record["identity"]["state"]=="MATCHED",
+                        "PENDING_DEPENDENCY_REVERSE_UNPROVEN:"+domain)
+                self._new_reverse_rollback_compatible(domain,record,j)
+
     def preview(self,selected=None,canary=False,auto_restart=True):
         require(type(auto_restart) is bool,"RESTART_POLICY_INVALID")
         require(self.catalogue is not None,"SYNC_REQUIRED")
@@ -256,6 +374,7 @@ class Engine:
         # Fingerprint every known catalogue domain, not merely selected dependants.
         plan={"catalogue":dict(self.catalogue),"core":core,"ids":ids,"installed":inst,"managed_domains":sorted(self.allowed),"versions":versions,"auto_restart":auto_restart}
         if canary:plan["trial"]="CANARY"
+        else:plan["dependency_review"]=self._dependency_review(ids,inst)
         return dict(plan,plan_hash=hash_bytes(canonical(plan)))
     def download_only(self,ident):
         require(self.catalogue is not None,"SYNC_REQUIRED")
@@ -310,6 +429,7 @@ class Engine:
             j={"schema":1,"id":uuid.uuid4().hex,"plan_hash":plan_hash,"catalogue":plan["catalogue"],"core":plan["core"],
                "owners":owners,"versions":plan["versions"],"restarts":0,"events":[],"created":utc(),"auto_restart":auto_restart}
             if canary:j["trial"]="CANARY";require(canary_journal(j),"CANARY_JOURNAL_SCOPE_INVALID")
+            else:j["dependency_review"]=plan["dependency_review"]
             work=self.work/j["id"];private=self.trans/j["id"]
             self._write(j,"PREPARING","Downloading and backing up all selected components")
             try:
@@ -359,6 +479,7 @@ class Engine:
                     return self.public_journal()
                 require(self.supervisor.health()[0]=="RUNNING" and self.supervisor.migration() is False,"CORE_NOT_READY_OR_MIGRATION")
                 if auto_restart:
+                    if j.get("trial")!="CANARY":self._pending_release_gate(j)
                     self._request_restart(j)
                 else:
                     j["pending_since"]=utc()
@@ -423,6 +544,10 @@ class Engine:
         target={o["domain"]:self.supervisor.runtime_probe(o["target_probe"],cfg,j["pending_since"]) for o in active}
         original={o["domain"]:self.supervisor.runtime_probe(o["original_probe"],cfg) for o in active}
         if all(x=="LOADED_VERSION_VERIFIED" for x in target.values()):
+            if j.get("trial")!="CANARY":
+                try:self._pending_release_gate(j)
+                except (Rejected,OSError) as exc:
+                    self._write(j,"MANUAL_RECOVERY","External activation dependency/release review required; "+str(exc));return "REVIEW"
             j["rollback_probes"]={**target,**{o["domain"]:"UNCONFIGURED_FILES_VERIFIED" for o in inactive}}
             self._write(j,"COMPLETED","Fresh active runtime and inactive files verified after external activation; no updater restart issued" if inactive else "Fresh target runtime verified after external activation; no updater restart issued")
             return "COMPLETE"
@@ -447,15 +572,20 @@ class Engine:
         return dict(payload,plan_hash=hash_bytes(canonical(payload)))
 
     def _pending_release_gate(self,j):
-        self.sync()
+        try:self.sync()
+        except (Rejected,OSError):
+            if j.get("trial")=="CANARY":raise
+            # No trusted current graph; stop activation, but allow cancel
+            # while original runtime and original file backups remain verified.
+            raise Rejected("PENDING_DEPENDENCY_CATALOGUE_UNAVAILABLE") from None
         for o,v in zip(j["owners"],j["versions"]):
             e=self.entries.get(o["release_id"])
             for dep in v.get("local_dependencies",[]):
                 rd=self.installed.get(dep["domain"],{})
-                require(baseline_id(rd)==dep["domain"]+"@"+dep["version"],"DEPENDENCY_CHANGED:"+dep["domain"])
+                require(baseline_id(rd)==dep["domain"]+"@"+dep["version"],"PENDING_DEPENDENCY_CHANGED:"+dep["domain"])
                 state,config=self.supervisor.health();base=self.entries[baseline_id(rd)]
-                require(state=="RUNNING" and dep["domain"] in config.get("components",[]),"DEPENDENCY_RUNTIME_NOT_VERIFIED:"+dep["domain"])
-                if base.get("runtime_entity") or base.get("runtime_probe_kind"):require(self.supervisor.runtime_probe(base,config)=="LOADED_VERSION_VERIFIED","DEPENDENCY_RUNTIME_NOT_VERIFIED:"+dep["domain"])
+                require(state=="RUNNING" and dep["domain"] in config.get("components",[]),"PENDING_DEPENDENCY_RUNTIME_NOT_VERIFIED:"+dep["domain"])
+                if base.get("runtime_entity") or base.get("runtime_probe_kind"):require(self.supervisor.runtime_probe(base,config)=="LOADED_VERSION_VERIFIED","PENDING_DEPENDENCY_RUNTIME_NOT_VERIFIED:"+dep["domain"])
             require(isinstance(e,dict) and not e.get("not_allowed") and release_identity(e)==o["target_identity"] and e["source_commit"]==v["source_commit"] and e.get("source_repo",REPO)==v.get("source_repository",REPO),"PENDING_RELEASE_CHANGED")
             if j.get("trial")=="CANARY":
                 check_canary_entry(e,CANARY_TARGET)
@@ -467,7 +597,8 @@ class Engine:
                 require(e.get("first_install")==o["first_install"] and e["status"]=="staging" and e.get("source_install_trusted",True) and e.get("rollback_approved") and e["first_install"]["core"]==j["core"],"PENDING_RELEASE_NOT_APPROVED")
                 self._check_first_install(j["owners"])
             else:
-                require(e["status"]=="approved" and e.get("source_install_trusted",True) and e.get("rollback_approved") and not e.get("manual_activation_required") and not e.get("manual_acceptance_required") and not e.get("manual_prerequisites") and j["core"] in e["ha_compatibility"]["verified_versions"],"PENDING_RELEASE_NOT_APPROVED")
+                require(e["status"]=="approved" and e.get("source_install_trusted",True) and e.get("rollback_approved") and e.get("automatic_update_all_eligible") and e.get("restart_required") and not e.get("manual_activation_required") and not e.get("manual_acceptance_required") and not e.get("manual_prerequisites") and j["core"] in e["ha_compatibility"]["verified_versions"],"PENDING_RELEASE_NOT_APPROVED")
+        if j.get("trial")!="CANARY":self._validate_pending_dependencies(j)
 
     def pending_action(self,plan_hash,action):
         with self.lock():
@@ -484,12 +615,17 @@ class Engine:
                     self._pending_release_gate(j)
                     if self.supervisor.check()!="PASS":
                         self._write(j,"MANUAL_RECOVERY","Pending configuration check failed or unknown; no restart");return self.public_journal()
+                    if j.get("trial")!="CANARY":self._pending_release_gate(j)
                     if self._inspect_pending(j)!="ORIGINAL":
                         return self.public_journal()
                     j["restart_authorized_at"]=utc()
                     self._request_restart(j)
             except (Rejected,OSError) as exc:
-                self._write(j,"MANUAL_RECOVERY","Pending action halted; "+str(exc))
+                if isinstance(exc,Rejected) and str(exc).startswith("PENDING_DEPENDENCY_") and j.get("restarts")==0:
+                    # Original runtime was verified before the gate. Leave the
+                    # exact staged backup cancellable; no restart is attempted.
+                    self._write(j,"RESTART_PENDING","Dependency review required; cancel or resolve before restarting; "+str(exc))
+                else:self._write(j,"MANUAL_RECOVERY","Pending action halted; "+str(exc))
             return self.public_journal()
 
     def _restore(self,j):
