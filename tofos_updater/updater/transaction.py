@@ -336,7 +336,7 @@ class Engine:
         expected=base.get("runtime_version") or base.get("manifest_version") or "registered component"
         states=base.get("runtime_states") or []
         kind=base.get("runtime_probe_kind")
-        expectation=" / ".join(states) if states else {"solar_forecast_v40001":"nonnegative forecast, SQL ready, History registered, no error","settled_check_v40001":"SQL_READY read-only check"}.get(kind,"registered and healthy")
+        expectation=" / ".join(states) if states else {"solar_forecast_v40001":"nonnegative forecast, SQL ready, History registered, no error","settled_check_v40001":"SQL_READY read-only check","shed_beta_diagnostics":"Shed beta production and isolated TEST both OFF; fresh read-only diagnostics"}.get(kind,"registered and healthy")
         safe_results={"NOT_LOADED":"Component is not loaded in HA.","NOT_READY":"Observed health is not ready for the reviewed release.","VERSION_MISMATCH":"Running version differs from the expected rollback baseline.","SERVICE_MISSING":"Required service is not registered.","STALE_RUNTIME":"Runtime observation is stale or its timestamp cannot be verified.","MANUAL":"No approved runtime probe is available.","NOT_VERIFIED":"Runtime response could not be verified."}
         why=safe_results.get(result,"Home Assistant Core is not ready ("+result+")." if result.startswith("CORE_") else "Runtime could not be verified.")
         msg="Safety block: "+domain+" runtime was not verified. "+why

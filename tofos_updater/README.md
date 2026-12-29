@@ -1,4 +1,4 @@
-# TOFOS Updater V1.26
+# TOFOS Updater V1.27
 
 Private, pinned TOFOS custom component updates, with verified downloads, explicit review, exact local backups, restart confirmation and rollback. The App is administered through Home Assistant's authenticated ingress and distributed via this App Store repository.
 
@@ -21,3 +21,5 @@ V1.25 restores explicitly selected CCs after refusal/cancel only when the exact 
 For a compatible catalogued group, preview the full named eligible group without navigating every checkbox. No hidden dependencies or partial group updates.
 
 V1.26 adds Copy file comparison to each detailed local file report, including the status panel, with exact safe metadata and manual-copy fallback. No change to update eligibility.
+
+V1.27 qualifies only Shed beta .02 and .03 via the fixed, response-only diagnostics and canary-status calls when production and TEST are both OFF. No other runtime gate changes.

@@ -97,6 +97,12 @@ def runtime_probe_kind(e):
     kind=e.get("runtime_probe_kind")
     if kind is None:return None
     require(isinstance(kind,str),"RUNTIME_PROBE_KIND_INVALID")
+    # The only newly admitted versions are the exact isolated Shed beta
+    # builds. All existing legacy exceptions retain their original version gate.
+    if kind=="shed_beta_diagnostics":
+        require(isinstance(e.get("runtime_version"),str) and e["runtime_version"] in ("4.0.2","4.0.3"),"RUNTIME_PROBE_KIND_INVALID")
+        require(e.get("manifest_version",e["runtime_version"])==e["runtime_version"] and e.get("domain")=="tofos_load_shedding" and e.get("runtime_entity") is None and e.get("runtime_states",[])==[] and e.get("read_only_probe")=="tofos_load_shedding.diagnostics","RUNTIME_PROBE_KIND_INVALID")
+        return kind
     require(isinstance(e.get("runtime_version"),str) and version(e["runtime_version"])==(4,0,1),"RUNTIME_PROBE_KIND_INVALID")
     require(not e.get("runtime_states"),"RUNTIME_PROBE_KIND_INVALID")
     if kind=="solar_forecast_v40001":

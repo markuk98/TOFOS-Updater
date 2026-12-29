@@ -189,14 +189,14 @@ class Supervisor:
 
     def runtime_probe(self,e,config,not_before=None,review_not_ready=False,observation=None):
         # Read an exact catalogue sensor's version, and component/service registration.
-        # Apart from one fixed reviewed response-only check, read state and registration only.
+        # Apart from fixed reviewed response-only checks, read state and registration only.
         # Only fixed allowlisted health states and bounded version/time fields.
         # Never expose arbitrary HA state strings or response attributes.
         if observation is not None:
             observation["checked_at"]=datetime.now(timezone.utc).isoformat()
         def record(state,v,when):
             if observation is None:return
-            known={"SOURCE_MISSING","READY","RUNNING","STARTING","SQL_READY","SQL_NOT_READY","WAITING_FOR_FIRST_COMMIT","COLLECTING_PROVISIONAL","CAPACITY_UNQUALIFIED","WAIT_CAPACITY_PROVIDER","DEGRADED","FAULT","ERROR","OBSERVE","unknown","unavailable","NOT_READY","IDLE"}
+            known={"SOURCE_MISSING","READY","RUNNING","STARTING","SQL_READY","SQL_NOT_READY","WAITING_FOR_FIRST_COMMIT","COLLECTING_PROVISIONAL","CAPACITY_UNQUALIFIED","WAIT_CAPACITY_PROVIDER","DEGRADED","FAULT","ERROR","OBSERVE","unknown","unavailable","NOT_READY","IDLE","OFF"}
             expected=e.get("runtime_states") or []
             observation["state"]=state if isinstance(state,str) and (state in known or state in expected) and len(state)<=100 else "unrecognized (redacted)"
             observation["version"]=v if isinstance(v,str) and len(v)<=32 and VERSION.fullmatch(v) else "unverified"
@@ -208,6 +208,37 @@ class Supervisor:
         if e["domain"] not in config.get("components",[]):return "NOT_LOADED"
         try:
             kind=runtime_probe_kind(e)
+            if kind=="shed_beta_diagnostics":
+                # Exact reviewed .02/.03 service pair, no catalogue-selected
+                # operation or parameters. Both production and synthetic mode
+                # must be OFF, including review_not_ready/rollback.
+                boundary=None
+                if not_before:
+                    try:
+                        boundary=datetime.fromisoformat(not_before.replace("Z","+00:00"))
+                        if boundary.tzinfo is None or datetime.now(timezone.utc)<boundary:return "STALE_RUNTIME"
+                    except (ValueError,TypeError,AttributeError):return "STALE_RUNTIME"
+                rows=self._call("/core/api/services",size=10*1024*1024)
+                if not isinstance(rows,list) or not any(isinstance(x,dict) and x.get("domain")=="tofos_load_shedding" and isinstance(x.get("services"),dict) and {"diagnostics","canary_test_status"}<=x["services"].keys() for x in rows):return "SERVICE_MISSING"
+                response=self._call("/core/api/services/tofos_load_shedding/diagnostics?return_response","POST",{},size=256*1024,timeout=10)
+                if not isinstance(response,dict) or response.get("changed_states")!=[] or not isinstance(response.get("service_response"),dict):return "NOT_VERIFIED"
+                answer=response["service_response"];v=answer.get("version");stamp=answer.get("checked_at_utc")
+                record(answer.get("status"),v,stamp)
+                if not isinstance(v,str) or v!=e["runtime_version"]:return "VERSION_MISMATCH"
+                if answer.get("domain")!="tofos_load_shedding" or answer.get("ok") is not True or answer.get("status")!="OFF" or answer.get("owner_mode")!="OFF" or answer.get("production_writes_approved") is not False or answer.get("operating_authority")!="CORE_MAPPING_OBSERVER" or answer.get("core_mapping_mode")!="OBSERVE":return "NOT_READY"
+                try:
+                    if not isinstance(stamp,str) or len(stamp)>40:return "NOT_READY"
+                    observed=datetime.fromisoformat(stamp.replace("Z","+00:00"))
+                    if observed.tzinfo is None:return "NOT_READY"
+                    age=(datetime.now(timezone.utc)-observed).total_seconds()
+                    if not -5<=age<=60 or (boundary is not None and observed<boundary):return "STALE_RUNTIME"
+                except (ValueError,TypeError,AttributeError):return "NOT_READY"
+                response=self._call("/core/api/services/tofos_load_shedding/canary_test_status?return_response","POST",{},size=256*1024,timeout=10)
+                if not isinstance(response,dict) or response.get("changed_states")!=[] or not isinstance(response.get("service_response"),dict):return "NOT_VERIFIED"
+                test=response["service_response"]
+                if test.get("version")!=e["runtime_version"]:return "VERSION_MISMATCH"
+                if test.get("ok") is not True or test.get("scope")!="CANARY_ONLY" or test.get("mode")!="OFF" or test.get("physical_writes") is not False or test.get("production_writes_approved") is not False:return "NOT_READY"
+                return "LOADED_VERSION_VERIFIED"
             if kind=="settled_check_v40001":
                 # Fixed response-only endpoint; no catalogue-supplied service names or body.
                 rows=self._call("/core/api/services",size=10*1024*1024)

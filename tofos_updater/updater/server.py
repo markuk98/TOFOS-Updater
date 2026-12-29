@@ -481,7 +481,7 @@ class Controller:
                 return '<form method="post" action="">'+csrf+content+'<button '+('class="secondary" ' if secondary else '')+'name="action" value="'+esc(action)+'">'+esc(label)+'</button></form>'
             s=['<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>TOFOS Updater</title><style>',CSS,'</style>']
             if self.running:s.append('<meta http-equiv="refresh" content="4">')
-            s.append('</head><body><main><h1>TOFOS Updater · V1.26</h1><p class="muted">Private, version-pinned custom components</p><div class="layout"><section class="inventory">')
+            s.append('</head><body><main><h1>TOFOS Updater · V1.27</h1><p class="muted">Private, version-pinned custom components</p><div class="layout"><section class="inventory">')
             s.append('<div class="panel"><b>Core:</b> '+esc(v.get("core_version") or "Not checked")+' · '+esc(v.get("core_health"))+'<br><b>Mode:</b> '+('Writes enabled; approved releases only' if v.get("apply_enabled") else '<span class="warn">Read-only / file verification</span>')+'<p class="message" role="status" aria-live="polite">'+esc(display_message)+'</p>'+copy_error_html(self.copy_error))
             if self.running:s.append('<p class="warn">A job is running. You can leave this page. The independent App continues.</p>')
             else:

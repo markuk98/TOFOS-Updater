@@ -1,3 +1,7 @@
+# V1.27 — staged
+
+Strict fixed read-only Shed beta .02/.03 probe checks fresh versioned diagnostics and isolated TEST OFF. Never qualifies active operation or arbitrary service calls.
+
 # V1.26 — staged
 
 Copy each complete validated local file comparison including domain, installed version, pinned source and exact filenames, sizes and hashes. Existing reviewed error copy, selection, scroll and restart behavior unchanged.
