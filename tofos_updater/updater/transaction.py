@@ -244,7 +244,7 @@ class Engine:
                     state,config=self.supervisor.health()
                     base=self.entries[baseline_id(rd)]
                     require(state=="RUNNING" and dep["domain"] in config.get("components",[]),"DEPENDENCY_RUNTIME_NOT_VERIFIED:"+dep["domain"])
-                    if runtime_probe_available(base):require(self.supervisor.runtime_probe(base,config)=="LOADED_VERSION_VERIFIED","DEPENDENCY_RUNTIME_NOT_VERIFIED:"+dep["domain"])
+                    if base.get("runtime_entity") or base.get("runtime_probe_kind"):require(self.supervisor.runtime_probe(base,config)=="LOADED_VERSION_VERIFIED","DEPENDENCY_RUNTIME_NOT_VERIFIED:"+dep["domain"])
         versions=[{"domain":self.entries[i]["domain"],"from":inst[self.entries[i]["domain"]]["installed_version"],"to":self.entries[i]["manifest_version"],
                    "source_commit":self.entries[i]["source_commit"],"source_repository":self.entries[i].get("source_repo",REPO),"source_root":self.entries[i]["source_root"],
                    "file_count":len(self.entries[i]["files"]),
@@ -455,7 +455,7 @@ class Engine:
                 require(baseline_id(rd)==dep["domain"]+"@"+dep["version"],"DEPENDENCY_CHANGED:"+dep["domain"])
                 state,config=self.supervisor.health();base=self.entries[baseline_id(rd)]
                 require(state=="RUNNING" and dep["domain"] in config.get("components",[]),"DEPENDENCY_RUNTIME_NOT_VERIFIED:"+dep["domain"])
-                if runtime_probe_available(base):require(self.supervisor.runtime_probe(base,config)=="LOADED_VERSION_VERIFIED","DEPENDENCY_RUNTIME_NOT_VERIFIED:"+dep["domain"])
+                if base.get("runtime_entity") or base.get("runtime_probe_kind"):require(self.supervisor.runtime_probe(base,config)=="LOADED_VERSION_VERIFIED","DEPENDENCY_RUNTIME_NOT_VERIFIED:"+dep["domain"])
             require(isinstance(e,dict) and not e.get("not_allowed") and release_identity(e)==o["target_identity"] and e["source_commit"]==v["source_commit"] and e.get("source_repo",REPO)==v.get("source_repository",REPO),"PENDING_RELEASE_CHANGED")
             if j.get("trial")=="CANARY":
                 check_canary_entry(e,CANARY_TARGET)
