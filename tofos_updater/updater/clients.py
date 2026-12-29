@@ -17,7 +17,7 @@ class BoundedHTTP:
         self.opener=urllib.request.build_opener(NoRedirect(),urllib.request.ProxyHandler({}))
     def call(self,path,method="GET",body=None,size=8*1024*1024,timeout=None):
         require(path.startswith("/") and not path.startswith("//"),"HTTP_PATH_INVALID")
-        headers={"Authorization":"Bearer "+self.token,"Accept":"application/json","User-Agent":"TOFOS-Updater/1.0.17"}
+        headers={"Authorization":"Bearer "+self.token,"Accept":"application/json","User-Agent":"TOFOS-Updater/1.0.18"}
         if self.base=="https://api.github.com":
             headers["X-GitHub-Api-Version"]="2026-03-10"
             headers["Accept"]="application/vnd.github+json"

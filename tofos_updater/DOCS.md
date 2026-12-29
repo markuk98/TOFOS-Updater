@@ -25,7 +25,7 @@ Future Updater version updates are available through the normal HA App Store/Upd
 
 Sync reads the private catalogue and compares installed files with the matching original version. Details show actual/expected sizes/hashes and source commits. **Verify release files** only downloads and checks the exact pinned release, without replacing installed files. Individually approved updates or new file-only installs use explicit previews; combine independently eligible selected releases in a single reviewed batch. Update All excludes controlled, unapproved, unknown, unconfigured and drifted releases.
 
-Restart defaults unchecked. Confirm the exact plan, review pending status, and explicitly confirm Restart HA when ready. After the restart, inspect runtime verification and transaction completion. File-only installs still require separate integration setup and acceptance. If startup or health verification fails, follow the transaction's recovery instructions; do not force or repeat restarts.
+For multiple releases, tick Select for batch on each card, then choose Preview selected at the top. Review the single exact plan. The final confirmation checkbox defaults unchecked; if checked, the updater requests one normal Core restart after all files pass configuration checks. If unchecked, review pending status and explicitly confirm Restart HA when ready. Controlled first installs and local-drift updates require an explicit restart. After the restart, inspect runtime verification and transaction completion. File-only installs still require separate integration setup and acceptance. If startup or health verification fails, follow the transaction's recovery instructions; do not force or repeat restarts.
 
 ## Recovery
 

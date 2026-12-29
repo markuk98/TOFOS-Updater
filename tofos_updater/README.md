@@ -1,4 +1,4 @@
-# TOFOS Updater V1.17
+# TOFOS Updater V1.18
 
 Private, pinned TOFOS custom component updates, with verified downloads, explicit review, exact local backups, restart confirmation and rollback. The App is administered through Home Assistant's authenticated ingress and distributed via this App Store repository.
 

@@ -151,6 +151,22 @@ class Controller:
                 values=params.get("confirmation",[])
                 require(self.preview is not None and self.preview_token is not None and len(values)==1 and hmac.compare_digest(values[0],self.preview_token) and time.monotonic()-self.preview_at<300,"PLAN_EXPIRED")
                 p=self.preview
+                # The final submitted checkbox is the operator's restart choice.
+                # Bind only that boolean to the original exact reviewed plan. The
+                # engine still recomputes the complete hash before touching files.
+                if "restart_choice_reviewed" in params:
+                    require(p["kind"]=="apply" and params["restart_choice_reviewed"]==["yes"],"RESTART_POLICY_INVALID")
+                    choice=params.get("auto_restart",[])
+                    require(choice in ([],["yes"]),"RESTART_POLICY_INVALID")
+                    auto_restart=choice==["yes"]
+                    manual=any(x.get("first_install") or x.get("unconfigured_install") or x.get("local_baseline") or x.get("local_dependencies") for x in p["versions"])
+                    require(not auto_restart or not manual,"RESTART_POLICY_INVALID")
+                    payload={k:v for k,v in p.items() if k not in ("kind","plan_hash")}
+                    require(hash_bytes(canonical(payload))==p["plan_hash"],"STALE_OR_EMPTY_PLAN")
+                    payload["auto_restart"]=auto_restart
+                    p={**payload,"kind":"apply","plan_hash":hash_bytes(canonical(payload))}
+                else:
+                    require("auto_restart" not in params,"RESTART_POLICY_INVALID")
                 self._invalidate()
                 if p["kind"]=="keep":self.background(lambda:self.engine.keep_degraded(p["plan_hash"]))
                 elif p["kind"]=="rollback":self.background(lambda:self.engine.rollback(p["plan_hash"]))
@@ -172,7 +188,7 @@ class Controller:
                 return '<form method="post" action="">'+csrf+content+'<button '+('class="secondary" ' if secondary else '')+'name="action" value="'+esc(action)+'">'+esc(label)+'</button></form>'
             s=['<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>TOFOS Updater</title><style>',CSS,'</style>']
             if self.running:s.append('<meta http-equiv="refresh" content="4">')
-            s.append('</head><body><main><h1>TOFOS Updater · V1.17</h1><p class="muted">Private, version-pinned custom components</p><div class="layout"><section class="inventory">')
+            s.append('</head><body><main><h1>TOFOS Updater · V1.18</h1><p class="muted">Private, version-pinned custom components</p><div class="layout"><section class="inventory">')
             s.append('<div class="panel"><b>Core:</b> '+esc(v.get("core_version") or "Not checked")+' · '+esc(v.get("core_health"))+'<br><b>Mode:</b> '+('Writes enabled; approved releases only' if v.get("apply_enabled") else '<span class="warn">Read-only / file verification</span>')+'<p class="message">'+esc(self.message)+'</p>')
             if self.running:s.append('<p class="warn">A job is running. You can leave this page. The independent App continues.</p>')
             else:s.append(form("sync","Sync catalogue"))
@@ -217,6 +233,14 @@ class Controller:
             if not grouped:s.append('<p>No catalogue loaded yet.</p>')
             eligible_rows=[];manual_rows=[]
             p=self.preview if not self.running else None
+            batch_available=not self.running and v.get("apply_enabled") and clear_for_update and not p
+            batch_rows=[r for r in v.get("releases",[]) if not r["reasons"]]
+            if batch_available and batch_rows:
+                s.append('<div class="panel batch-controls" id="batch-controls"><h2>Review selected releases together</h2><p class="muted">Tick the releases on their cards, then preview all selected. One plan and one HA restart.</p>')
+                s.append(form("preview_selected","Preview selected",secondary=False).replace('<form method="post"','<form id="batch-selection" method="post"',1))
+                if any(not r.get("first_install") and not r.get("unconfigured_install") and not r.get("local_baseline") and not r.get("local_dependencies") for r in batch_rows):
+                    s.append(form("preview_all","Preview Update All",restart_choice,True))
+                s.append('</div>')
             def single_card(versions):
                 domains={item.get("domain") for item in (versions or [])}
                 return next(iter(domains)) if len(domains)==1 and next(iter(domains)) in grouped else None
@@ -240,7 +264,7 @@ class Controller:
             def render_review():
                 if not p:return
                 s.append('<div class="panel inline-review" id="exact-plan-review"><h2>Review '+esc(p["kind"])+' plan</h2>')
-                s.append('<pre>'+rowtext({k:p[k] for k in p if k in ("versions","core","plan_hash","action","ids","auto_restart","probes")})+'</pre>')
+                s.append('<pre>'+rowtext({k:p[k] for k in p if k in ("versions","core","plan_hash","action","ids","probes")})+'</pre>')
                 if p["kind"]=="apply":
                     choice=restart_choice.replace('value="yes">','value="yes" checked>') if p["auto_restart"] else restart_choice
                     ids=''.join('<input type="hidden" name="selected" value="'+esc(i)+'">' for i in p["ids"])
@@ -252,8 +276,8 @@ class Controller:
                             if spec:s.append('<p class="warn"><b>'+esc(x["domain"])+'</b>: '+esc(spec["post_install"])+'</p>')
                     elif any(x.get("local_baseline") or x.get("local_dependencies") for x in p["versions"]):
                         s.append('<p class="warn">Local files differ from the catalogue. The exact current folder will be backed up and restored on rollback. Review the differences above; explicit restart required.</p>')
-                    else:s.append(form("preview_selected","Review restart choice",choice+ids,True))
-                    s.append('<p>'+('Install files and check configuration; use explicit Restart HA. Setup and runtime acceptance remain separate.' if any(x.get("unconfigured_install") for x in p["versions"]) else 'One normal Core restart after configuration check.' if p["auto_restart"] else 'Install files and check configuration, then wait for explicit Restart HA. An external Core restart may activate the new files.')+'</p>')
+                    else:s.append('<p class="muted">Choose whether to restart in the confirmation below.</p>')
+                    s.append('<p>Install files and check configuration, then '+('use explicit Restart HA. Setup and runtime acceptance remain separate.' if first or any(x.get("local_baseline") or x.get("local_dependencies") for x in p["versions"]) else 'restart once automatically if checked; otherwise wait for explicit Restart HA.')+'</p>')
                 elif p["kind"]=="pending":s.append('<p>'+('Restart HA once after rechecking pending files and configuration.' if p["action"]=="restart" else 'Restore verified original files without a restart if original runtime is still verified.')+'</p>')
                 elif p["kind"]=="keep":s.append('<p class="warn">Keep the verified installed files without another restart. Any NOT_READY status remains a functional issue; this will not claim that the integration is healthy. Exact backups remain intact.</p>')
                 else:s.append('<p>Restore verified backup and request one normal Core restart.</p>')
@@ -270,7 +294,12 @@ class Controller:
                 else:
                     if can_confirm:
                         label="Keep installed files" if p["kind"]=="keep" else "Confirm install" if p["kind"]=="apply" and any(x.get("original_absent") for x in p["versions"]) else "Confirm exact plan"
-                        s.append(form("confirm",label,'<input type="hidden" name="confirmation" value="'+esc(self.preview_token)+'">'))
+                        content='<input type="hidden" name="confirmation" value="'+esc(self.preview_token)+'">'
+                        if p["kind"]=="apply":
+                            manual=any(x.get("first_install") or x.get("unconfigured_install") or x.get("local_baseline") or x.get("local_dependencies") for x in p["versions"])
+                            content+='<input type="hidden" name="restart_choice_reviewed" value="yes">'
+                            if not manual:content+=choice
+                        s.append(form("confirm",label,content))
                     s.append(form("cancel","Cancel",secondary=True))
                 s.append('</div>')
             reason_help={
@@ -307,6 +336,7 @@ class Controller:
                         out+='<p class="warn">Local files differ from the registered version. Exact backup and individual review required ('+esc(len(diff["extra"]))+' extra, '+esc(len(diff["missing"]))+' missing, '+esc(len(diff["modified"]))+' modified).</p>'
                     if r.get("local_dependencies"):out+='<p class="warn">Local dependency files differ; check installed version and running health before updating.</p>'
                     if not self.running and v.get("apply_enabled") and clear_for_update and not p:
+                        out+='<label class="batch-select"><input form="batch-selection" type="checkbox" name="selected" value="'+esc(r["id"])+'"> Select '+esc(r["label"])+' for batch</label><a href="#batch-controls">Review selected ↑</a>'
                         out+=form("preview_selected","Preview install" if r.get("local_state")=="ABSENT" else "Preview update",'<input type="hidden" name="selected" value="'+esc(r["id"])+'">',False)
                     elif not v.get("apply_enabled"):out+='<p class="warn">Enable production updates in App Configuration to preview this release.</p>'
                 if not self.running and clear_for_update and not p and r["status"] in ("staging","candidate","approved") and "DOMAIN_NOT_ALLOWED" not in r["reasons"]:
@@ -352,6 +382,7 @@ class Controller:
                 latest=newest(rows)
                 key="unmanaged" if d not in selected else "pending" if pending and d in rollback_domains else "updates" if latest["relationship"]=="Newer release available" and latest["status"]!="withdrawn" else "install" if latest.get("local_state")=="ABSENT" and latest.get("unconfigured_install") and not latest["reasons"] else "managed"
                 categories[key].append((d,rows))
+            if p and review_card is None and p["kind"]=="apply":render_review()
             for key,label in (("updates","Managed with updates"),("pending","Restart pending"),("install","Available to install"),("managed","Managed"),("unmanaged","Unmanaged")):
                 if key in ("updates","pending","install") and not categories[key]:continue
                 s.append('<h2 class="section-label">'+label+'</h2>')
@@ -361,16 +392,10 @@ class Controller:
             other=[r for r in discovered.values() if r["domain"] not in grouped and r["ownership"]!="TOFOS catalogue gap"]
             for r in sorted(gaps,key=lambda r:(r["name"].casefold(),r["domain"])):
                 s.append('<div class="card"><div><b>'+esc(r["name"])+'</b> <span class="badge">Catalogue pending</span><br><code>'+esc(r["domain"])+'</code><p class="muted">Register an exact verified release before managing this TOFOS component.</p></div><div>Installed: '+esc(version_label(r["version"]) or "Unknown version")+'<br>Latest catalogue: not registered</div></div>')
-            if not self.running and v.get("apply_enabled") and eligible_rows and clear_for_update and not p:
-                s.append(form("preview_all","Preview Update All",restart_choice))
-            if not self.running and v.get("apply_enabled") and manual_rows and clear_for_update and not p:
-                checkboxes="".join('<label><input type="checkbox" name="selected" value="'+esc(r["id"])+'"> '+esc(r["name"]+" "+r["label"])+(' · install' if r.get("local_state")=="ABSENT" else '')+'</label>' for r in manual_rows)
-                s.append('<h2>Review selected releases together</h2><p class="muted">Select the CCs to include in one reviewed plan and one explicit HA restart. Nothing is installed automatically.</p>')
-                s.append(form("preview_selected","Preview selected",checkboxes,True))
-            elif not eligible_rows:s.append('<p class="muted">No compatible updates currently available.</p>')
+            if not batch_rows:s.append('<p class="muted">No compatible updates currently available.</p>')
             if transaction_card is None and (pending or rollback_available) and not p:
                 s.append('<div class="panel" id="shared-transaction-actions"><h2>Shared transaction actions</h2>'+transaction_actions()+'</div>')
-            if p and review_card is None:render_review()
+            if p and review_card is None and p["kind"]!="apply":render_review()
             s.append('</div>')
             s.extend(manage)
             if other:
@@ -439,7 +464,7 @@ class Handler(BaseHTTPRequestHandler):
             require(not self.headers.get("Transfer-Encoding"),"TRANSFER_ENCODING_INVALID")
             length=int(self.headers.get("Content-Length","0"));require(0<length<=65536,"POST_SIZE_INVALID")
             params=parse_qs(self.rfile.read(length).decode("utf-8"),strict_parsing=True,max_num_fields=106)
-            require(set(params)<= {"csrf","action","id","selected","confirmation","managed","catalogue_digest","selection_digest","auto_restart"},"POST_FIELDS_INVALID")
+            require(set(params)<= {"csrf","action","id","selected","confirmation","managed","catalogue_digest","selection_digest","auto_restart","restart_choice_reviewed"},"POST_FIELDS_INVALID")
             try:self.server.controller.post(params)
             except Rejected as exc:
                 action=params.get("action",[""])[0]

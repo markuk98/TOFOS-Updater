@@ -1,3 +1,8 @@
+# V1.18 — 29 December 2026
+
+- Select multiple eligible CCs directly on their cards, then review selected at the top. One reviewed transaction and restart.
+- Automatic restart checkbox is submitted on final confirmation; unchanged exact plan and rollback safeguards.
+
 # V1.17 — 28 December 2026
 
 - Review a degraded transaction after an accepted restart: verify exact installed files, backups, fresh runtime versions, configuration and service registration. Keep installed files explicitly without restarting; functional status remains distinct and visible.
