@@ -1,4 +1,4 @@
-# TOFOS Updater V1.24
+# TOFOS Updater V1.25
 
 Private, pinned TOFOS custom component updates, with verified downloads, explicit review, exact local backups, restart confirmation and rollback. The App is administered through Home Assistant's authenticated ingress and distributed via this App Store repository.
 
@@ -16,3 +16,6 @@ V1.24 adds Copy error for reviewed messages, with a manual-copy fallback when cl
 Blocked and explicit-review updates show an informational requirements checklist, including unverified runtime checks.
 A prominent selection lock notice distinguishes an unresolved transaction from a completed UI job and exposes the existing safe review action.
 Cancelling a preview restores the originating component/batch viewport rather than the removed review panel.
+
+V1.25 restores explicitly selected CCs after refusal/cancel only when the exact current inventory/catalogue/management identity matches, and surfaces refusal beside Review selected.
+For a compatible catalogued group, preview the full named eligible group without navigating every checkbox. No hidden dependencies or partial group updates.

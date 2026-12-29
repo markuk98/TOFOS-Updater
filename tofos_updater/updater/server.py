@@ -24,6 +24,12 @@ _COPY_FIXED_CODES={
     "JOB_BUSY":"An update job is running. Wait for it to finish and review the current selection.",
     "NO_AUTOMATIC_BATCH_AVAILABLE":"No ordinary automatic batch is eligible. Review component statuses individually.",
     "STALE_OR_EMPTY_PLAN":"The reviewed plan is stale or empty. Refresh and preview again.",
+    "SELECTION_INVALID":"The selection is invalid or exceeds the supported batch size. Adjust the selected releases and preview again.",
+    "DEPENDENCY_CYCLE":"Catalogue dependency cycle. Review the dependency contracts before previewing.",
+    "TWO_RELEASES_ONE_DOMAIN":"Select only one release per component.",
+    "INSTALLED_CONSUMER_DEPENDENCY_UNPROVEN":"An installed consumer dependency cannot be verified. Review its installed version and catalogue contract.",
+    "CORE_NOT_READY_OR_MIGRATION":"Home Assistant Core is not ready or a database migration is active. Wait for normal Core readiness before trying again.",
+    "GROUP_SELECTION_CHANGED":"The catalogue group or local inventory changed, or a companion is no longer eligible. Sync and review the full group again.",
 }
 _COPY_TX_DETAILS={
     "Core running; one or more versions, restart outcome or files not verified; review",
@@ -96,6 +102,47 @@ def copy_error_html(value):
     return ('<div class="copy-error-control"><button type="button" class="secondary copy-error-button" aria-label="Copy error">Copy error</button>'
             '<span class="copy-feedback" role="status" aria-live="polite"></span>'
             '<textarea class="copy-error-text" aria-label="Error text for manual copy" readonly hidden rows="5">'+esc(value)+'</textarea></div>')
+
+def compatible_catalogue_groups(entries,installed,core):
+    """Explicit named groups. Never infer/hide closure or choose a partial group."""
+    groups={}
+    for ident,e in entries.items():
+        name=e.get("install_group")
+        if isinstance(name,str) and re.fullmatch(r"[A-Za-z0-9_.-]{1,120}",name) and e.get("status")!="withdrawn":
+            groups.setdefault(name,{}).setdefault(e["domain"],[]).append(ident)
+    out={}
+    for name,domains in groups.items():
+        selected=[];blocked=False
+        for domain,ids in domains.items():
+            newest=max(ids,key=lambda ident:version(entries[ident]["manifest_version"]))
+            row=installed.get(domain,{})
+            try:
+                if row.get("installed_version") and version(row["installed_version"])>=version(entries[newest]["manifest_version"]):continue
+            except Rejected:blocked=True;break
+            # Exact group only: if newest remaining domain is blocked, do not
+            # silently choose an older release or a subset of the group.
+            if eligible(entries[newest],row,core):blocked=True;break
+            if sum(not eligible(entries[i],row,core) for i in ids)!=1:blocked=True;break
+            selected.append(newest)
+        if blocked or not 2<=len(selected)<=50:continue
+        try:
+            plan=build_plan(entries,installed,core,selected)
+            if set(plan)!=set(selected):continue
+            # Same conservative unresolved installed-consumer check as the
+            # cached ordinary planner review, not runtime or approval evidence.
+            targets={entries[i]["domain"] for i in plan}
+            for d,row in installed.items():
+                if d in targets or row.get("state")=="ABSENT" or baseline_id(row) is not None:continue
+                try:candidates=[e for e in entries.values() if e["domain"]==d and version(e["manifest_version"])==version(row.get("installed_version"))]
+                except Rejected:candidates=[e for e in entries.values() if e["domain"]==d]
+                require(not any(dep["domain"] in targets for e in candidates for dep in e["dependencies"]),"INSTALLED_CONSUMER_DEPENDENCY_UNPROVEN")
+        except Rejected:continue
+        out[name]=plan
+    return out
+
+def inventory_return_identity(installed):
+    if not all(r.get("state")=="ABSENT" or r.get("fingerprint") for r in installed.values()):return None
+    return {d:{"fingerprint":r.get("fingerprint"),"state":r.get("state"),"baseline":baseline_id(r)} for d,r in sorted(installed.items())}
 
 def requirements_html(r,individual,excluded,*,apply_enabled,transaction_clear,kind,reason_help):
     # Status is informational only. Use the *same* existing eligibility and
@@ -194,7 +241,7 @@ dialog.restart-confirmation{position:fixed;inset:0;margin:auto;width:min(92vw,47
 @media(max-width:900px){dialog.restart-confirmation form{display:block}
 main{padding:10px;max-width:100%}h1{font-size:1.5rem;margin:4px 0}h2{font-size:1.15rem}.layout{display:flex;flex-direction:column;gap:6px}.inventory{width:100%}.side{order:-1;top:0;width:100%;max-height:65vh;overflow:auto;background:#151b25;z-index:2;padding:4px 0}.status-summary{display:list-item;position:sticky;top:0;z-index:1;min-height:44px;padding:12px;background:#202a39;border:1px solid #3d495c;border-radius:10px;overflow-wrap:anywhere}.status-drawer[open] .status-summary{margin-bottom:8px}.side .panel{margin:0 0 8px}.events{max-height:30vh}.card{grid-template-columns:minmax(0,1fr);padding:14px 0;gap:4px}.release-card{grid-template-areas:"heading" "versions" "actions"}.card-versions{padding:8px 10px;background:#182332;border-radius:6px}.panel{padding:12px;max-width:100%}.inline-review{margin:8px 0;padding:10px}button{min-height:44px;width:100%;margin:4px 0;white-space:normal}label{min-height:44px;padding:8px 0;line-height:1.5}summary:not(.status-summary){min-height:38px;padding:8px 0}pre{font-size:.78rem;padding:8px;max-width:100%;max-height:45vh}code, small{overflow-wrap:anywhere}
 }
-.requirements-checklist{border:1px solid var(--u-border);border-radius:6px;padding:8px}.requirements-list{list-style:none;padding:0;margin:6px 0}.requirement{padding:5px 0;border-bottom:1px solid var(--u-border);overflow-wrap:anywhere}.requirement:last-child{border-bottom:0}.requirement-detail{padding-left:1em;font-size:.86rem}.requirement-state{font-weight:bold}.requirement-met .requirement-state{color:var(--u-approved)}.requirement-action .requirement-state{color:var(--u-warn)}.requirement-failed .requirement-state{color:var(--u-blocked-line)}.requirement-unknown .requirement-state{color:var(--u-muted)}
+.preview-selection-refused{border-left-color:var(--u-warn);scroll-margin-top:80px}.preview-selection-refused:focus-visible{outline:3px solid var(--u-link)}.requirements-checklist{border:1px solid var(--u-border);border-radius:6px;padding:8px}.requirements-list{list-style:none;padding:0;margin:6px 0}.requirement{padding:5px 0;border-bottom:1px solid var(--u-border);overflow-wrap:anywhere}.requirement:last-child{border-bottom:0}.requirement-detail{padding-left:1em;font-size:.86rem}.requirement-state{font-weight:bold}.requirement-met .requirement-state{color:var(--u-approved)}.requirement-action .requirement-state{color:var(--u-warn)}.requirement-failed .requirement-state{color:var(--u-blocked-line)}.requirement-unknown .requirement-state{color:var(--u-muted)}
 .copy-error-control{margin:8px 0;min-width:0}.copy-error-button{min-height:44px}.copy-feedback{display:block;overflow-wrap:anywhere;font-size:.9rem}.copy-error-text{width:100%;max-width:100%;font:inherit;color:var(--u-text);background:var(--u-panel);border:1px solid var(--u-border);border-radius:6px;padding:8px;resize:vertical}.copy-error-text[hidden]{display:none}
  /* Eligible/blocked/review states remain legible without colour. HA theme
    variables are respected if supplied; the ingress iframe otherwise follows
@@ -208,20 +255,22 @@ body{background:var(--u-page);color:var(--u-text)}.panel,.status-summary,dialog.
 
 """
 # Exact static script permitted by hash. No network/credentials/HTML injection.
-SCROLL_JS="""(()=>{const k='tofos-updater-scroll:'+location.pathname;try{const raw=sessionStorage.getItem(k);let saved={y:Number(raw)||0,open:[]};try{const obj=JSON.parse(raw);if(obj&&typeof obj==='object')saved=obj}catch(_){};const details=()=>Array.from(document.querySelectorAll('details[id]'));const open=new Set(Array.isArray(saved.open)?saved.open:[]);details().forEach(d=>{d.open=open.has(d.id)});const locate=el=>el?{id:el.id,top:el.getBoundingClientRect().top}:null;const validAnchor=a=>a&&typeof a.id==='string'&&Number.isFinite(a.top)?a:null;const validOrigin=o=>o&&Number.isFinite(o.y)?{y:o.y,anchor:validAnchor(o.anchor)}:null;let anchor=document.querySelector('meta[http-equiv=refresh]')?validAnchor(saved.anchor):null;let reviewOrigin=(document.getElementById('exact-plan-review')||document.getElementById('restart-confirmation'))?validOrigin(saved.reviewOrigin):null;let cancelOrigin=null;requestAnimationFrame(()=>{const a=validAnchor(saved.anchor),el=a&&document.getElementById(a.id);window.scrollTo(0,el?window.scrollY+el.getBoundingClientRect().top-a.top:Number(saved.y)||0)});const save=()=>{if(cancelOrigin){sessionStorage.setItem(k,JSON.stringify({y:cancelOrigin.y,anchor:cancelOrigin.anchor,open:details().filter(d=>d.open).map(d=>d.id),reviewOrigin:null}));return}if(anchor)anchor=locate(document.getElementById(anchor.id));sessionStorage.setItem(k,JSON.stringify({y:window.scrollY,open:details().filter(d=>d.open).map(d=>d.id),anchor,reviewOrigin}))};document.addEventListener('submit',e=>{const form=e.target,submitter=e.submitter||(form&&typeof form.querySelector==='function'?form.querySelector('button[name=action]'):null),action=submitter?.name==='action'?submitter.value:'';const card=form&&form.closest('.card[id]');anchor=locate(card);if(action==='cancel'&&reviewOrigin){cancelOrigin=reviewOrigin;reviewOrigin=null;save();return}if(action.startsWith('preview_')){const batch=form&&form.closest('#batch-controls');reviewOrigin={y:window.scrollY,anchor:anchor||locate(batch)}}else reviewOrigin=null;save()});window.addEventListener('pagehide',save);}catch(_){}})();"""
+SCROLL_JS="""(()=>{const k='tofos-updater-scroll:'+location.pathname;try{const raw=sessionStorage.getItem(k);let saved={y:Number(raw)||0,open:[]};try{const obj=JSON.parse(raw);if(obj&&typeof obj==='object')saved=obj}catch(_){};const details=()=>Array.from(document.querySelectorAll('details[id]'));const open=new Set(Array.isArray(saved.open)?saved.open:[]);details().forEach(d=>{d.open=open.has(d.id)});const locate=el=>el?{id:el.id,top:el.getBoundingClientRect().top}:null;const validAnchor=a=>a&&typeof a.id==='string'&&Number.isFinite(a.top)?a:null;const validOrigin=o=>o&&Number.isFinite(o.y)?{y:o.y,anchor:validAnchor(o.anchor)}:null;let anchor=document.querySelector('meta[http-equiv=refresh]')?validAnchor(saved.anchor):null;let reviewOrigin=(document.getElementById('exact-plan-review')||document.getElementById('restart-confirmation'))?validOrigin(saved.reviewOrigin):null;let cancelOrigin=null;const refused=document.getElementById('preview-selection-refused'),refusedOrigin=refused?validOrigin(saved.reviewOrigin):null;requestAnimationFrame(()=>{const origin=refusedOrigin||saved,a=validAnchor(origin.anchor),el=a&&document.getElementById(a.id);window.scrollTo(0,el?window.scrollY+el.getBoundingClientRect().top-a.top:Number(origin.y)||0);if(refused&&refusedOrigin){try{refused.focus({preventScroll:true});const bounds=refused.getBoundingClientRect();if(Number.isFinite(window.innerHeight)&&(bounds.top<0||bounds.top>window.innerHeight-44))window.scrollTo(0,Math.max(0,window.scrollY+bounds.top-12))}catch(_){}}});const save=()=>{if(cancelOrigin){sessionStorage.setItem(k,JSON.stringify({y:cancelOrigin.y,anchor:cancelOrigin.anchor,open:details().filter(d=>d.open).map(d=>d.id),reviewOrigin:null}));return}if(anchor)anchor=locate(document.getElementById(anchor.id));sessionStorage.setItem(k,JSON.stringify({y:window.scrollY,open:details().filter(d=>d.open).map(d=>d.id),anchor,reviewOrigin}))};document.addEventListener('submit',e=>{const form=e.target,submitter=e.submitter||(form&&typeof form.querySelector==='function'?form.querySelector('button[name=action]'):null),action=submitter?.name==='action'?submitter.value:'';const card=form&&form.closest('.card[id]');anchor=locate(card);if(action==='cancel'&&reviewOrigin){cancelOrigin=reviewOrigin;reviewOrigin=null;save();return}if(action.startsWith('preview_')){const batch=form&&form.closest('#batch-controls');reviewOrigin={y:window.scrollY,anchor:anchor||locate(batch)}}else reviewOrigin=null;save()});window.addEventListener('pagehide',save);}catch(_){}})();"""
 RESPONSIVE_JS="""(()=>{const drawer=document.querySelector('.status-drawer');if(!drawer)return;const narrow=window.matchMedia('(max-width:900px)'),key='tofos-updater-status:'+location.pathname;let mobileOpen=false;try{mobileOpen=sessionStorage.getItem(key)==='open'}catch(_){}const setLayout=()=>{drawer.open=!narrow.matches||mobileOpen};setLayout();drawer.addEventListener('toggle',()=>{if(!narrow.matches)return;mobileOpen=drawer.open;try{sessionStorage.setItem(key,mobileOpen?'open':'closed')}catch(_){}});if(narrow.addEventListener)narrow.addEventListener('change',setLayout);else narrow.addListener(setLayout)})();"""
 SCRIPT_HASH=base64.b64encode(hashlib.sha256(SCROLL_JS.encode()).digest()).decode()
 RESPONSIVE_HASH=base64.b64encode(hashlib.sha256(RESPONSIVE_JS.encode()).digest()).decode()
 CONFIRM_JS="""(()=>{const d=document.getElementById('restart-confirmation');if(!d)return;try{if(typeof d.showModal==='function'){d.removeAttribute('open');d.showModal()}}catch(_){d.setAttribute('open','')}d.addEventListener('cancel',e=>{e.preventDefault();const f=d.querySelector('form.restart-cancel');if(f)f.requestSubmit()})})();"""
 CONFIRM_HASH=base64.b64encode(hashlib.sha256(CONFIRM_JS.encode()).digest()).decode()
-BATCH_JS="""(()=>{const master=document.getElementById('select-all-eligible'),info=document.getElementById('batch-selection-count');if(!master||!info)return;const all=Array.from(document.querySelectorAll('input[type=checkbox][form="batch-selection"][name="selected"]')),eligible=all.filter(x=>x.dataset.batchEligible==='yes');const refresh=()=>{const n=eligible.filter(x=>x.checked).length;master.checked=eligible.length>0&&n===eligible.length;master.indeterminate=n>0&&n<eligible.length;info.textContent=all.filter(x=>x.checked).length+' selected · '+eligible.length+' eligible for automatic selection'};master.addEventListener('change',()=>{if(master.checked)all.forEach(x=>{x.checked=eligible.includes(x)});else eligible.forEach(x=>{x.checked=false});refresh()});all.forEach(x=>x.addEventListener('change',refresh));refresh()})();"""
+BATCH_JS="""(()=>{const master=document.getElementById('select-all-eligible'),info=document.getElementById('batch-selection-count');if(!info)return;const all=Array.from(document.querySelectorAll('input[type=checkbox][form="batch-selection"][name="selected"]')),eligible=all.filter(x=>x.dataset.batchEligible==='yes');const refresh=()=>{const n=eligible.filter(x=>x.checked).length;if(master){master.checked=eligible.length>0&&n===eligible.length;master.indeterminate=n>0&&n<eligible.length}info.textContent=all.filter(x=>x.checked).length+' selected · '+eligible.length+' eligible for automatic selection'};if(master)master.addEventListener('change',()=>{if(master.checked)all.forEach(x=>{x.checked=eligible.includes(x)});else eligible.forEach(x=>{x.checked=false});refresh()});all.forEach(x=>x.addEventListener('change',refresh));refresh()})();"""
 BATCH_HASH=base64.b64encode(hashlib.sha256(BATCH_JS.encode()).digest()).decode()
+SELECTION_JS="""(()=>{const marker=document.getElementById('selection-context');if(!marker)return;const key='tofos-updater-selection:'+location.pathname,id=marker.dataset.identity,result=marker.dataset.result,feedback=document.getElementById('selection-return-status');const all=()=>Array.from(document.querySelectorAll('input[type=checkbox][form="batch-selection"][name="selected"]')).filter(x=>!x.disabled);const valid=typeof id==='string'&&/^[a-f0-9]{64}$/.test(id);try{let saved=null;try{saved=JSON.parse(sessionStorage.getItem(key))}catch(_){};const matches=valid&&saved&&saved.identity===id&&Array.isArray(saved.ids)&&saved.ids.length<=100&&saved.ids.every(x=>typeof x==='string');if((result==='refused'||result==='cancelled')&&matches){const selected=new Set(saved.ids),boxes=all();boxes.forEach(x=>{x.checked=selected.has(x.value)});const count=boxes.filter(x=>x.checked).length;if(feedback)feedback.textContent=count?'Restored '+count+' explicitly selected release'+(count===1?'':'s')+'. Review again when ready.':'No selected release is currently selectable. Review the component list.';sessionStorage.removeItem(key)}else if(result!=='review'||!matches){if(feedback&&saved&&(result==='refused'||result==='cancelled'))feedback.textContent='Previous selections were not restored because the catalogue, managed components, local files or verification changed. Select again after reviewing.';sessionStorage.removeItem(key)};document.addEventListener('submit',e=>{const form=e.target,button=e.submitter||(form&&typeof form.querySelector==='function'?form.querySelector('button[name=action]'):null),action=button?.name==='action'?button.value:'';if(action==='preview_selected'&&form?.id==='batch-selection'&&valid){const ids=all().filter(x=>x.checked).map(x=>x.value);if(ids.length<=100)sessionStorage.setItem(key,JSON.stringify({identity:id,ids}));else sessionStorage.removeItem(key)}else if(action!=='cancel')sessionStorage.removeItem(key)})}catch(_){}})();"""
+SELECTION_HASH=base64.b64encode(hashlib.sha256(SELECTION_JS.encode()).digest()).decode()
 COPY_JS="""(()=>{document.querySelectorAll('.copy-error-control').forEach(box=>{const button=box.querySelector('.copy-error-button'),text=box.querySelector('.copy-error-text'),feedback=box.querySelector('.copy-feedback');if(!button||!text||!feedback)return;let busy=false;const fallback=()=>{text.hidden=false;feedback.textContent='Clipboard not available. Use system Copy, or long-press the text to select and copy it.';try{text.focus({preventScroll:true});text.select();text.setSelectionRange(0,text.value.length)}catch(_){}};button.addEventListener('click',async event=>{event.preventDefault();if(busy)return;busy=true;try{if(!navigator.clipboard||typeof navigator.clipboard.writeText!=='function'){fallback();return}await navigator.clipboard.writeText(text.value);text.hidden=true;feedback.textContent='Copied error.'}catch(_){fallback()}finally{busy=false}})})})();"""
 COPY_HASH=base64.b64encode(hashlib.sha256(COPY_JS.encode()).digest()).decode()
 class Controller:
     def __init__(self,engine):
         self.engine=engine;self.csrf=secrets.token_urlsafe(32);self.guard=threading.RLock()
-        self.running=False;self.message="Sync to read your private release catalogue.";self.copy_error=None
+        self.running=False;self.message="Sync to read your private release catalogue.";self.copy_error=None;self.selection_result="";self.selection_epoch=secrets.token_hex(16)
         self.preview=None;self.preview_token=None;self.preview_at=0;self.verified={}
         self.view={"catalogue":None,"core_version":None,"core_health":"UNKNOWN","apply_enabled":engine.enable_apply,"releases":[],"journal":None}
     def _refresh(self):
@@ -229,11 +278,11 @@ class Controller:
             self.engine.refresh_inventory()
         self.view=self.engine.view()
     def _invalidate(self):
-        self.preview=None;self.preview_token=None;self.copy_error=None
+        self.preview=None;self.preview_token=None;self.copy_error=None;self.selection_result=""
     def background(self,fn):
         with self.guard:
             require(not self.running,"JOB_BUSY")
-            self.running=True;self._invalidate()
+            self.running=True;self._invalidate();self.selection_epoch=secrets.token_hex(16)
         def job():
             try:
                 result=fn()
@@ -254,6 +303,16 @@ class Controller:
                     try:self._refresh()
                     except Exception:pass
         threading.Thread(target=job,daemon=False).start()
+    def _selection_context(self,v,inventory_fresh):
+        if not inventory_fresh or not v.get("catalogue") or not v.get("apply_enabled"):return ""
+        batch_ids=sorted(r["id"] for r in v.get("releases",[]) if not r["reasons"])
+        if not batch_ids:return ""
+        inv=inventory_return_identity(self.engine.installed)
+        try:fresh_core=self.engine.supervisor.core_version()
+        except (Rejected,OSError):fresh_core=None
+        if inv is None or not fresh_core or fresh_core!=v.get("core_version"):return ""
+        return hash_bytes(canonical({"catalogue":v["catalogue"],"managed":v.get("selection_digest"),"core":fresh_core,"epoch":self.selection_epoch,"inventory":inv,"discovered":[(d.get("domain"),d.get("version")) for d in v.get("discovered",[])],"selectable":batch_ids}))
+
     def post(self,params):
         with self.guard:
             csrf=params.get("csrf",[""])
@@ -274,7 +333,7 @@ class Controller:
                 digest=params.get("catalogue_digest",[]); selection=params.get("selection_digest",[])
                 require(len(digest)==1 and len(selection)==1,"STALE_CATALOGUE_SELECTION")
                 self.engine.set_managed_domains(params.get("managed",[]),digest[0],selection[0])
-                self._invalidate();self.view=self.engine.view()
+                self._invalidate();self.selection_epoch=secrets.token_hex(16);self.view=self.engine.view()
                 self.message="Management selection saved. No components installed, and no Core restart."
                 return
             if action=="download":
@@ -292,7 +351,7 @@ class Controller:
                 pending_action="restart" if action=="preview_pending_restart" else "cancel"
                 self.preview={"kind":"pending",**self.engine.pending_preview(pending_action)}
                 self.preview_token=secrets.token_urlsafe(32);self.preview_at=time.monotonic();self.message="Review the exact pending action before confirming.";return
-            if action in ("preview_all","preview_selected","preview_rollback"):
+            if action in ("preview_all","preview_selected","preview_group","preview_rollback"):
                 self._invalidate()
                 choice=params.get("auto_restart",[])
                 require(choice in ([],["yes"]),"RESTART_POLICY_INVALID")
@@ -306,8 +365,18 @@ class Controller:
                         self.engine.refresh_inventory()
                         ids=review_batch_choices(self.engine.entries,self.engine.installed,self.engine.core)["ids"]
                         require(bool(ids),"NO_AUTOMATIC_BATCH_AVAILABLE")
+                    if action=="preview_group":
+                        name=params.get("install_group",[]);token=params.get("group_identity",[])
+                        require(not auto_restart and len(name)==1 and len(token)==1,"GROUP_SELECTION_CHANGED")
+                        self.engine.refresh_inventory()
+                        context=self._selection_context(self.engine.view(),True)
+                        groups=compatible_catalogue_groups(self.engine.entries,self.engine.installed,self.engine.core)
+                        expected=groups.get(name[0],[])
+                        require(bool(context) and token==[context] and bool(expected) and len(ids)==len(set(ids)) and set(ids)==set(expected),"GROUP_SELECTION_CHANGED")
+                        ids=expected;original_inv=inventory_return_identity(self.engine.installed)
                     preview=self.engine.preview(ids,auto_restart=auto_restart)
                     if action=="preview_all":require(set(preview["ids"])==set(ids),"BATCH_SELECTION_CHANGED_REVIEW")
+                    if action=="preview_group":require(set(preview["ids"])==set(ids) and inventory_return_identity(preview["installed"])==original_inv and preview["core"]==self.engine.core,"GROUP_SELECTION_CHANGED")
                     self.preview={"kind":"apply",**preview}
                 self.preview_token=secrets.token_urlsafe(32);self.preview_at=time.monotonic();self.message="Review the exact plan before confirming."
                 return
@@ -338,12 +407,17 @@ class Controller:
                 else:self.background(lambda:self.engine.apply(p["plan_hash"],p["ids"],auto_restart=p["auto_restart"]))
                 return
             if action=="cancel":
-                self._invalidate();self.message="Preview cancelled. No files were changed.";return
+                self._invalidate();self.selection_result="cancelled";self.message="Preview cancelled. No files were changed.";return
             raise Rejected("ACTION_INVALID")
     def render(self):
         with self.guard:
-            try:self.view=self.engine.view()
-            except Exception:pass
+            inventory_fresh=False
+            try:
+                if not self.running and self.engine.catalogue is not None:
+                    self.engine.refresh_inventory()
+                    inventory_fresh=True
+                self.view=self.engine.view()
+            except Exception:inventory_fresh=False
             v=self.view;j=v.get("journal")
             clear_for_update=not j or (j.get("phase") in ("COMPLETED","ABORTED","ROLLED_BACK") and not (j.get("trial")=="CANARY" and j.get("phase")=="COMPLETED"))
             phase=(j or {}).get("phase")
@@ -356,7 +430,7 @@ class Controller:
                 return '<form method="post" action="">'+csrf+content+'<button '+('class="secondary" ' if secondary else '')+'name="action" value="'+esc(action)+'">'+esc(label)+'</button></form>'
             s=['<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>TOFOS Updater</title><style>',CSS,'</style>']
             if self.running:s.append('<meta http-equiv="refresh" content="4">')
-            s.append('</head><body><main><h1>TOFOS Updater · V1.24</h1><p class="muted">Private, version-pinned custom components</p><div class="layout"><section class="inventory">')
+            s.append('</head><body><main><h1>TOFOS Updater · V1.25</h1><p class="muted">Private, version-pinned custom components</p><div class="layout"><section class="inventory">')
             s.append('<div class="panel"><b>Core:</b> '+esc(v.get("core_version") or "Not checked")+' · '+esc(v.get("core_health"))+'<br><b>Mode:</b> '+('Writes enabled; approved releases only' if v.get("apply_enabled") else '<span class="warn">Read-only / file verification</span>')+'<p class="message" role="status" aria-live="polite">'+esc(display_message)+'</p>'+copy_error_html(self.copy_error))
             if self.running:s.append('<p class="warn">A job is running. You can leave this page. The independent App continues.</p>')
             else:
@@ -432,15 +506,30 @@ class Controller:
             p=self.preview if not self.running else None
             batch_available=not self.running and v.get("apply_enabled") and clear_for_update and not p
             batch_rows=[r for r in v.get("releases",[]) if not r["reasons"]]
+            # Browser return identity is not approval or a plan hash.
+            identity=self._selection_context(v,inventory_fresh) if clear_for_update else ""
+            selection_result="review" if p and p.get("kind")=="apply" else self.selection_result
+            s.append('<span id="selection-context" data-identity="'+esc(identity)+'" data-result="'+esc(selection_result)+'" hidden></span>')
+            refusal_markup=('<div id="preview-selection-refused" class="preview-selection-refused message" role="alert" tabindex="-1"><b>Selection not previewed</b><p>'+esc(display_message)+'</p><p>No update was applied. Review the reason, adjust your selections if needed, and preview again.</p>'+copy_error_html(self.copy_error)+'</div>') if self.selection_result=="refused" else ""
+            return_feedback='<p id="selection-return-status" class="muted" role="status" aria-live="polite">If selections were not restored, review the component list and select again.</p>' if self.selection_result in ("refused","cancelled") else ""
             if batch_available and batch_rows:
                 s.append('<div class="panel batch-controls" id="batch-controls"><h2>Review selected releases together</h2><p class="muted">Tick the releases on their cards, then preview all selected. Choose restart policy on the final reviewed plan, not here.</p>')
                 if auto_ids:
                     s.append('<label class="batch-master"><input id="select-all-eligible" type="checkbox" aria-describedby="batch-selection-help"> Select all eligible</label><p id="batch-selection-help" class="muted batch-note">Selects only the '+str(len(auto_ids))+' jointly compatible ordinary releases. Replaces any manual selection; no files are changed. Other releases need explicit review.</p><p id="batch-selection-count" class="muted batch-count" aria-live="polite">0 selected · '+str(len(auto_ids))+' eligible for automatic selection</p>')
-                else:s.append('<p class="muted">No automatic selection is safe. Review individual releases and any required dependency group explicitly.</p>')
+                else:s.append('<p class="muted">No automatic selection is safe. Review individual releases and any required dependency group explicitly.</p><p id="batch-selection-count" class="muted batch-count" aria-live="polite">0 selected · 0 eligible for automatic selection</p>')
+                if refusal_markup:s.append(refusal_markup)
+                if return_feedback:s.append(return_feedback)
                 s.append(form("preview_selected","Preview selected",secondary=False).replace('<form method="post"','<form id="batch-selection" method="post"',1))
                 if auto_ids:
                     s.append(form("preview_all","Preview Update All",secondary=True))
+                if identity:
+                    for name,ids in sorted(compatible_catalogue_groups(self.engine.entries,self.engine.installed,self.engine.core).items()):
+                        manual=any(self.engine.entries[i].get("unconfigured_install") or self.engine.entries[i].get("first_install") or is_local_baseline(self.engine.installed.get(self.engine.entries[i]["domain"],{})) or any(is_local_baseline(self.engine.installed.get(dep["domain"],{})) for dep in self.engine.entries[i]["dependencies"]) for i in ids)
+                        s.append('<div class="panel group-preview"><h3>Select all compatible updates</h3><p class="muted">'+esc(name)+'</p><ul>'+''.join('<li>'+esc(self.engine.entries[i]["name"])+' · <code>'+esc(i)+'</code></li>' for i in ids)+'</ul><p>Review these '+str(len(ids))+' exact releases together. No files will be changed yet. '+('Manual restart required after installation.' if manual else 'Restart choice is reviewed separately.')+'</p>')
+                        hidden='<input type="hidden" name="install_group" value="'+esc(name)+'"><input type="hidden" name="group_identity" value="'+esc(identity)+'">'+''.join('<input type="hidden" name="selected" value="'+esc(i)+'">' for i in ids)
+                        s.append(form("preview_group","Review compatible group",hidden,True)+'</div>')
                 s.append('</div>')
+            elif refusal_markup or return_feedback:s.append(refusal_markup+return_feedback)
             def single_card(versions):
                 domains={item.get("domain") for item in (versions or [])}
                 return next(iter(domains)) if len(domains)==1 and next(iter(domains)) in grouped else None
@@ -668,7 +757,7 @@ class Controller:
                     s.append('<div class="event"><b>'+esc(event.get("phase"))+'</b><small>'+esc(event.get("utc"))+'</small>'+esc(event.get("detail"))+'</div>')
                 s.append('</div><details id="full-journal"><summary>Full transaction journal</summary><pre>'+rowtext(j)+'</pre></details>')
             else:s.append('<p class="muted">Waiting for a transaction.</p>')
-            s.append('</div></details></aside></div><p class="muted">Staging build. Sync does not modify HA. Runtime checks are not functional acceptance.</p></main><script>'+RESPONSIVE_JS+'</script><script>'+SCROLL_JS+'</script><script>'+CONFIRM_JS+'</script><script>'+BATCH_JS+'</script><script>'+COPY_JS+'</script></body></html>')
+            s.append('</div></details></aside></div><p class="muted">Staging build. Sync does not modify HA. Runtime checks are not functional acceptance.</p></main><script>'+RESPONSIVE_JS+'</script><script>'+SCROLL_JS+'</script><script>'+CONFIRM_JS+'</script><script>'+SELECTION_JS+'</script><script>'+BATCH_JS+'</script><script>'+COPY_JS+'</script></body></html>')
             return "".join(s).encode()
 
 class Handler(BaseHTTPRequestHandler):
@@ -684,7 +773,7 @@ class Handler(BaseHTTPRequestHandler):
         self.send_response(code)
         self.send_header("Content-Type",typ);self.send_header("Content-Length",str(len(content)))
         self.send_header("Cache-Control","no-store");self.send_header("X-Content-Type-Options","nosniff")
-        self.send_header("Content-Security-Policy","default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; script-src 'sha256-"+SCRIPT_HASH+"' 'sha256-"+RESPONSIVE_HASH+"' 'sha256-"+CONFIRM_HASH+"' 'sha256-"+BATCH_HASH+"' 'sha256-"+COPY_HASH+"'; base-uri 'none'; frame-ancestors 'self'")
+        self.send_header("Content-Security-Policy","default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; script-src 'sha256-"+SCRIPT_HASH+"' 'sha256-"+RESPONSIVE_HASH+"' 'sha256-"+CONFIRM_HASH+"' 'sha256-"+BATCH_HASH+"' 'sha256-"+COPY_HASH+"' 'sha256-"+SELECTION_HASH+"'; base-uri 'none'; frame-ancestors 'self'")
         self.send_header("Referrer-Policy","no-referrer");self.end_headers()
         self.wfile.write(content)
     def do_GET(self):
@@ -699,7 +788,7 @@ class Handler(BaseHTTPRequestHandler):
             require(not self.headers.get("Transfer-Encoding"),"TRANSFER_ENCODING_INVALID")
             length=int(self.headers.get("Content-Length","0"));require(0<length<=65536,"POST_SIZE_INVALID")
             params=parse_qs(self.rfile.read(length).decode("utf-8"),strict_parsing=True,max_num_fields=106)
-            require(set(params)<= {"csrf","action","id","selected","confirmation","managed","catalogue_digest","selection_digest","auto_restart","restart_choice_reviewed"},"POST_FIELDS_INVALID")
+            require(set(params)<= {"csrf","action","id","selected","confirmation","managed","catalogue_digest","selection_digest","auto_restart","restart_choice_reviewed","install_group","group_identity"},"POST_FIELDS_INVALID")
             try:self.server.controller.post(params)
             except Rejected as exc:
                 action=params.get("action",[""])[0]
@@ -711,13 +800,14 @@ class Handler(BaseHTTPRequestHandler):
                 }
                 if action=="manage" and str(exc) in management_help:
                     message=management_help[str(exc)]
-                elif action in ("preview_all","preview_selected","preview_rollback","preview_pending_restart","preview_pending_restart_status","preview_pending_restart_top","preview_pending_cancel","preview_keep_degraded") and str(exc) not in {"CSRF_INVALID","ACTION_INVALID","PLAN_EXPIRED","RESTART_POLICY_INVALID","POST_FIELDS_INVALID"}:
+                elif action in ("preview_all","preview_selected","preview_group","preview_rollback","preview_pending_restart","preview_pending_restart_status","preview_pending_restart_top","preview_pending_cancel","preview_keep_degraded") and str(exc) not in {"CSRF_INVALID","ACTION_INVALID","PLAN_EXPIRED","RESTART_POLICY_INVALID","POST_FIELDS_INVALID"}:
                     message=getattr(exc,"explanation",None) and explain_rejection(exc) or {"ROLLBACK_DOMAINS_MUST_BE_SELECTED":"Reselect all affected components in Managed components before reviewing rollback.","FIRST_INSTALL_CONFIG_ENTRY_EXISTS":"A configuration entry exists. Preserve its settings and remove it only after review before attempting this file update or rollback.","CONFIG_ENTRY_REGISTRY_UNAVAILABLE":"Cannot verify the local configuration-entry registry; no file changes are authorised.","FIRST_INSTALL_SINGLE_ONLY":"Select every required first-install component explicitly in the combined plan, not Update All.","FIRST_INSTALL_EXPLICIT_RESTART_REQUIRED":"Review this first installation with an explicit restart.","LOCAL_BASELINE_SINGLE_ONLY":"Explicitly select every component in this local-folder batch.","LOCAL_BASELINE_EXPLICIT_RESTART_REQUIRED":"Review this local-folder update with an explicit restart."}.get(str(exc),str(exc))
                 else:raise
                 with self.server.controller.guard:
                     self.server.controller._invalidate()
                     self.server.controller.copy_error=review_copy_text(exc)
                     self.server.controller.message=self.server.controller.copy_error or message
+                    if action in ("preview_selected","preview_group"):self.server.controller.selection_result="refused"
         except (Rejected,ValueError,UnicodeError):
             return self._send(400,b"Request refused. Reload and review the current plan.","text/plain")
         self.send_response(303);self.send_header("Location","./");self.send_header("Cache-Control","no-store");self.send_header("Content-Length","0");self.end_headers()
