@@ -35,17 +35,17 @@ class Git:
 
 class Sup:
     def __init__(self,live):
-        self.live=live;self.actual={};self.restarts=0;self.now=0;self.after_check=None;self.inactive=set()
+        self.live=live;self.actual={};self.restarts=0;self.now=0;self.after_check=None;self.inactive=set();self.migrating=False
         self.activate()
     def activate(self):
         self.actual={p.name:json.loads((p/"manifest.json").read_bytes())["version"]
                      for p in self.live.iterdir() if p.name not in self.inactive}
     def core_version(self):return CORE
     def health(self):return "RUNNING",{"components":[*self.actual,"mqtt"],"version":CORE}
-    def migration(self):return False
+    def migration(self):return self.migrating
     def check(self):
-        if self.after_check:self.after_check()
-        return "PASS"
+        result=self.after_check() if self.after_check else None
+        return result or "PASS"
     def restart(self):
         self.restarts+=1;self.activate();return "ACCEPTED"
     def runtime_probe(self,e,cfg,not_before=None):
@@ -173,6 +173,61 @@ class PendingDependencyTests(unittest.TestCase):
         j=self.engine.pending_status()
         self.assertEqual(j["phase"],"MANUAL_RECOVERY",j)
         self.assertIn("External activation dependency/release review required",j["detail"])
+        self.assertEqual(self.sup.restarts,0)
+    def _act_during_final_sync(self, action):
+        self.engine.sync();p=self.engine.preview([self.a1[0]["id"]])
+        sync=self.github.sync
+        called=False
+        def hooked():
+            nonlocal called
+            if not called and json.loads((self.live/A/"manifest.json").read_bytes())["version"]=="1.0.1":
+                called=True;action()
+            return sync()
+        self.github.sync=hooked
+        result=self.engine.apply(p["plan_hash"],p["ids"])
+        self.assertTrue(called)
+        return result
+    def test_auto_external_activation_during_final_sync(self):
+        result=self._act_during_final_sync(self.sup.activate)
+        self.assertEqual(result["phase"],"COMPLETED",result)
+        self.assertIn("external activation",result["detail"])
+        self.assertEqual(self.sup.restarts,0)
+        self.assertTrue((self.data/"transactions"/result["id"]/"backup"/A/"manifest.json").is_file())
+    def test_auto_external_activation_during_failed_configuration(self):
+        self.engine.sync();p=self.engine.preview([self.a1[0]["id"]])
+        def failed():
+            self.sup.activate()
+            self.sup.after_check=None
+            return "FAIL"
+        self.sup.after_check=failed
+        j=self.engine.apply(p["plan_hash"],p["ids"])
+        self.assertEqual(j["phase"],"MANUAL_RECOVERY",j)
+        self.assertIn("External activation",j["detail"])
+        self.assertEqual(self.sup.restarts,0)
+        self.assertEqual(json.loads((self.live/A/"manifest.json").read_bytes())["version"],"1.0.1")
+    def test_auto_migration_starts_during_final_sync(self):
+        j=self._act_during_final_sync(lambda:setattr(self.sup,"migrating",True))
+        self.assertEqual(j["phase"],"MANUAL_RECOVERY",j)
+        self.assertEqual(self.sup.restarts,0)
+        self.assertEqual(json.loads((self.live/A/"manifest.json").read_bytes())["version"],"1.0.1")
+    def test_auto_unknown_runtime_during_final_sync(self):
+        j=self._act_during_final_sync(lambda:self.sup.actual.update({A:"unknown"}))
+        self.assertEqual(j["phase"],"MANUAL_RECOVERY",j)
+        self.assertEqual(self.sup.restarts,0)
+        self.assertEqual(json.loads((self.live/A/"manifest.json").read_bytes())["version"],"1.0.1")
+    def test_auto_final_original_probe_detects_external_restart(self):
+        self.engine.sync();p=self.engine.preview([self.a1[0]["id"]])
+        probe=self.sup.runtime_probe
+        count=0
+        def hooked(e,cfg,not_before=None):
+            nonlocal count
+            if e.get("runtime_version")=="1.0.0" and e.get("domain")==A:
+                count+=1
+                if count==3:self.sup.activate()
+            return probe(e,cfg,not_before)
+        self.sup.runtime_probe=hooked
+        j=self.engine.apply(p["plan_hash"],p["ids"])
+        self.assertEqual(j["phase"],"COMPLETED",j)
         self.assertEqual(self.sup.restarts,0)
     def test_mixed_absent_file_only_selected_dependency(self):
         c,fs=release(C,"1.0.1",deps=[(A,"1.0.1")])

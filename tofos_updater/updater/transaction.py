@@ -459,6 +459,7 @@ class Engine:
                 require(self.supervisor.health()[0]=="RUNNING" and self.supervisor.migration() is False,"CORE_NOT_READY_OR_MIGRATION")
                 self._check_first_install(owners)
                 self._check_unconfigured_running(owners)
+                if j.get("trial")!="CANARY":j["activation_boundary"]=utc()
                 self._write(j,"SWAPPING","Starting component-directory replacement")
                 for o in owners:
                     d=o["domain"];target=self.live/d
@@ -475,11 +476,18 @@ class Engine:
                 self._write(j,"CHECKING","Checking entire HA configuration")
                 checked=self.supervisor.check()
                 if checked!="PASS":
-                    self._restore(j);self._finish_without_restart(j,"Configuration check "+checked)
+                    if j.get("trial")=="CANARY" or self._checking_original(j,allow_external_completion=False):
+                        self._restore(j);self._finish_without_restart(j,"Configuration check "+checked)
                     return self.public_journal()
+                if j.get("trial")!="CANARY":
+                    j["config_verified_at"]=utc()
+                    self._write(j,"CHECKING","Configuration passed; checking activation and current dependency review")
                 require(self.supervisor.health()[0]=="RUNNING" and self.supervisor.migration() is False,"CORE_NOT_READY_OR_MIGRATION")
                 if auto_restart:
-                    if j.get("trial")!="CANARY":self._pending_release_gate(j)
+                    if j.get("trial")!="CANARY":
+                        self._pending_release_gate(j)
+                        if not self._checking_original(j,allow_external_completion=True):
+                            return self.public_journal()
                     self._request_restart(j)
                 else:
                     j["pending_since"]=utc()
@@ -490,13 +498,29 @@ class Engine:
                 if j["phase"] in {"PREPARING","PREPARED"}:
                     self._write(j,"ABORTED","No installed files changed: "+code)
                 elif j["phase"] in {"SWAPPING","CHECKING"}:
-                    try:self._restore(j);self._finish_without_restart(j,code)
+                    try:
+                        # Once every folder is swapped, an external HA restart
+                        # may already have loaded target code. Restore only if
+                        # the original runtime is independently still present.
+                        if j["phase"]=="CHECKING" and j.get("activation_boundary"):
+                            if self._checking_original(j,allow_external_completion=bool(j.get("config_verified_at")) and code in (
+                                    "RESTART_ORIGINAL_RUNTIME_CHANGED","RESTART_RUNTIME_NOT_READY")):
+                                self._restore(j);self._finish_without_restart(j,code)
+                        else:
+                            self._restore(j);self._finish_without_restart(j,code)
                     except (Rejected,OSError):self._write(j,"MANUAL_RECOVERY","Restore not safely verifiable: "+code)
                 else:self._write(j,"MANUAL_RECOVERY","After restart/rollback: "+code)
             return self.public_journal()
     def _request_restart(self,j):
         self._check_first_install(j["owners"])
         self._check_unconfigured_running(j["owners"])
+        if j.get("trial")!="CANARY":
+            state,cfg=self.supervisor.health()
+            require(state=="RUNNING" and cfg.get("version")==j["core"] and self.supervisor.migration() is False,
+                    "RESTART_RUNTIME_NOT_READY")
+            require(all(self.supervisor.runtime_probe(o["original_probe"],cfg)=="LOADED_VERSION_VERIFIED"
+                        for o in j["owners"] if not o.get("unconfigured_install")),
+                    "RESTART_ORIGINAL_RUNTIME_CHANGED")
         # Record the one authorized attempt before the network call.
         j["restarts"]=1;j["restart_requested_at"]=utc()
         self._write(j,"RESTART_REQUESTED","One normal Core restart; no force")
@@ -523,7 +547,15 @@ class Engine:
             require(code_identity(scan_tree(self.live/d))==o["target_identity"],"PENDING_TARGET_CHANGED:"+d)
             require(scan_tree(self.trans/j["id"]/"backup"/d)==o["original"],"BACKUP_CORRUPT:"+d)
 
-    def _inspect_pending(self,j):
+    def _checking_original(self,j,*,allow_external_completion):
+        """After full swap, never restore or restart unless original runtime is verified."""
+        outcome=self._inspect_pending(j,activation_boundary=j["activation_boundary"],
+                                      allow_external_completion=allow_external_completion)
+        if outcome=="WAIT":
+            self._write(j,"MANUAL_RECOVERY","Core activation or migration uncertain after configuration review; no restart or restore")
+        return outcome=="ORIGINAL"
+
+    def _inspect_pending(self,j,*,activation_boundary=None,allow_external_completion=True):
         """Reconcile a possible external Core restart. Never issue a restart."""
         try:
             self._pending_files(j)
@@ -541,9 +573,13 @@ class Engine:
             except Rejected as exc:
                 self._write(j,"MANUAL_RECOVERY","Unconfigured install no longer inactive; "+str(exc));return "REVIEW"
             if not active:return "ORIGINAL"
-        target={o["domain"]:self.supervisor.runtime_probe(o["target_probe"],cfg,j["pending_since"]) for o in active}
+        target={o["domain"]:self.supervisor.runtime_probe(o["target_probe"],cfg,activation_boundary or j.get("activation_boundary") or j["pending_since"]) for o in active}
         original={o["domain"]:self.supervisor.runtime_probe(o["original_probe"],cfg) for o in active}
         if all(x=="LOADED_VERSION_VERIFIED" for x in target.values()):
+            if not allow_external_completion:
+                j["rollback_probes"]=target
+                self._write(j,"MANUAL_RECOVERY","External activation detected during failed/unverified configuration or dependency review; no restart or restore")
+                return "REVIEW"
             if j.get("trial")!="CANARY":
                 try:self._pending_release_gate(j)
                 except (Rejected,OSError) as exc:
@@ -724,7 +760,9 @@ class Engine:
                 if phase in {"PREPARING","PREPARED"}:
                     self._write(j,"ABORTED","Interrupted before any live swaps; safe stop")
                 elif phase in {"SWAPPING","CHECKING"}:
-                    self._restore(j);self._finish_without_restart(j,"Interrupted before restart")
+                    if phase!="CHECKING" or not j.get("activation_boundary") or self._checking_original(
+                            j,allow_external_completion=bool(j.get("config_verified_at"))):
+                        self._restore(j);self._finish_without_restart(j,"Interrupted before restart")
                 elif phase=="RESTART_PENDING":
                     self._inspect_pending(j)
                 elif phase=="RESTART_ACCEPTED":

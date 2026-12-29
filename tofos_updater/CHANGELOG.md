@@ -1,6 +1,7 @@
 # V1.21 — staged
 
 - Freeze reviewed dependency graphs and exact external dependency/known reverse consumer identities; revalidate before restart and external activation completion. Unproven legacy pending dependency graphs require cancellation/review; no extra restart.
+- Reconcile external target activation after final dependency sync and before automatic restart; unknown/failed review holds manual recovery instead of blind restore.
 
 # V1.20 — staged
 
