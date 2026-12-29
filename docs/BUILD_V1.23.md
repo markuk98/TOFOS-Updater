@@ -1,0 +1,8 @@
+# TOFOS Updater V1.23 — actionable review refusals
+
+Base: f3dddd188b4d9779c6ca971824b9ac330386e46b. Keep V1.22 safety, plan, exact rollback and one restart behavior unchanged. No endpoint expansion, no deployment or catalogue change.
+
+* Capture bounded, sanitized observations from the existing runtime check itself (expected version/health, observed version/health, HA state update and probe check time, exact fixed reason). Never show raw attributes, payloads, credentials or HTTP response bodies. Unknown observations remain explicitly unknown. Known Accounting SOURCE_MISSING: wait for the next actual ten-minute sample then refresh/review, no extra restart to fix this condition. No invented sample time.
+* Distinguish hard eligibility refusal from reviewed local-file drift. Name selected/local-dependency components, missing explicitly selected companions, incompatible installed consumers and required versions in planner errors. Existing exact filename/size/hash comparisons remain available. Explain explicit restart (disable auto restart and preview). Unknown catalogue identity remains blocked. No automatic retry or activation.
+* Render these explanations in preview and asynchronous apply/restart error paths, preserving existing HTML escaping/mobile and scroll behavior. Do not alter transaction states/probe outcomes or broad compatibility.
+* Tests: actual probe fixtures for startup missing, unknown, mismatched version, stale/unavailable, fixed typed probes, absence, redaction; actual planner and preview/apply paths for drift and companion selection; prior full regression suite. Offline tests cannot establish live HA runtime acceptance.
