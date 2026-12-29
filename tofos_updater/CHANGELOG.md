@@ -1,3 +1,9 @@
+# V1.19 — 29 December 2026
+
+- Restart choice appears only on the final reviewed plan. First/files-only and local drift plans clearly require manual restart; no qualification changes.
+- Restart pending has a prominent top-of-page Restart HA button using the existing confirmation and transaction.
+- Function-specific TOFOS farmhouse App icon and logo.
+
 # V1.18 — 29 December 2026
 
 - Select multiple eligible CCs directly on their cards, then review selected at the top. One reviewed transaction and restart.

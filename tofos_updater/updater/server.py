@@ -102,7 +102,7 @@ class Controller:
             require(len(csrf)==1 and hmac.compare_digest(csrf[0],self.csrf),"CSRF_INVALID")
             action=params.get("action",[""])
             require(len(action)==1,"ACTION_INVALID");action=action[0]
-            if action=="preview_pending_restart_status":action="preview_pending_restart"
+            if action in ("preview_pending_restart_status","preview_pending_restart_top"):action="preview_pending_restart"
             require(not self.running,"JOB_BUSY")
             if action=="sync":
                 self.verified.clear()
@@ -188,10 +188,14 @@ class Controller:
                 return '<form method="post" action="">'+csrf+content+'<button '+('class="secondary" ' if secondary else '')+'name="action" value="'+esc(action)+'">'+esc(label)+'</button></form>'
             s=['<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>TOFOS Updater</title><style>',CSS,'</style>']
             if self.running:s.append('<meta http-equiv="refresh" content="4">')
-            s.append('</head><body><main><h1>TOFOS Updater · V1.18</h1><p class="muted">Private, version-pinned custom components</p><div class="layout"><section class="inventory">')
+            s.append('</head><body><main><h1>TOFOS Updater · V1.19</h1><p class="muted">Private, version-pinned custom components</p><div class="layout"><section class="inventory">')
             s.append('<div class="panel"><b>Core:</b> '+esc(v.get("core_version") or "Not checked")+' · '+esc(v.get("core_health"))+'<br><b>Mode:</b> '+('Writes enabled; approved releases only' if v.get("apply_enabled") else '<span class="warn">Read-only / file verification</span>')+'<p class="message">'+esc(self.message)+'</p>')
             if self.running:s.append('<p class="warn">A job is running. You can leave this page. The independent App continues.</p>')
-            else:s.append(form("sync","Sync catalogue"))
+            else:
+                s.append(form("sync","Sync catalogue"))
+                if j and j.get("phase")=="RESTART_PENDING" and j.get("trial")!="CANARY" and v.get("apply_enabled") and not self.preview:
+                    s.append('<p class="restart-banner"><b>Restart pending:</b> files installed and configuration checked; restart HA once to load them.</p>')
+                    s.append(form("preview_pending_restart_top","Restart HA"))
             s.append('</div>')
             grouped={}
             for r in v.get("releases",[]):grouped.setdefault(r["domain"],[]).append(r)
@@ -236,10 +240,10 @@ class Controller:
             batch_available=not self.running and v.get("apply_enabled") and clear_for_update and not p
             batch_rows=[r for r in v.get("releases",[]) if not r["reasons"]]
             if batch_available and batch_rows:
-                s.append('<div class="panel batch-controls" id="batch-controls"><h2>Review selected releases together</h2><p class="muted">Tick the releases on their cards, then preview all selected. One plan and one HA restart.</p>')
+                s.append('<div class="panel batch-controls" id="batch-controls"><h2>Review selected releases together</h2><p class="muted">Tick the releases on their cards, then preview all selected. Choose restart policy on the final reviewed plan, not here.</p>')
                 s.append(form("preview_selected","Preview selected",secondary=False).replace('<form method="post"','<form id="batch-selection" method="post"',1))
                 if any(not r.get("first_install") and not r.get("unconfigured_install") and not r.get("local_baseline") and not r.get("local_dependencies") for r in batch_rows):
-                    s.append(form("preview_all","Preview Update All",restart_choice,True))
+                    s.append(form("preview_all","Preview Update All",secondary=True))
                 s.append('</div>')
             def single_card(versions):
                 domains={item.get("domain") for item in (versions or [])}
@@ -264,6 +268,10 @@ class Controller:
             def render_review():
                 if not p:return
                 s.append('<div class="panel inline-review" id="exact-plan-review"><h2>Review '+esc(p["kind"])+' plan</h2>')
+                if p["kind"]=="apply":
+                    controlled=any(x.get("first_install") or x.get("unconfigured_install") or x.get("local_baseline") or x.get("local_dependencies") for x in p["versions"])
+                    if controlled:s.append('<p class="restart-banner"><b>Manual restart required.</b> This plan includes a first/files-only installation or local file differences. Confirm the files below, then press Restart HA when installation finishes. No automatic restart will occur.</p>')
+                    else:s.append('<p class="muted"><b>Restart choice:</b> use the checkbox beside the final confirmation. Checked = automatic restart after configuration passes; unchecked = manual restart.</p>')
                 s.append('<pre>'+rowtext({k:p[k] for k in p if k in ("versions","core","plan_hash","action","ids","probes")})+'</pre>')
                 if p["kind"]=="apply":
                     choice=restart_choice.replace('value="yes">','value="yes" checked>') if p["auto_restart"] else restart_choice
@@ -299,6 +307,9 @@ class Controller:
                             manual=any(x.get("first_install") or x.get("unconfigured_install") or x.get("local_baseline") or x.get("local_dependencies") for x in p["versions"])
                             content+='<input type="hidden" name="restart_choice_reviewed" value="yes">'
                             if not manual:content+=choice
+                            else:
+                                content+='<p class="warn"><b>Manual restart required:</b> install files now, then use Restart HA.</p>'
+                                label="Confirm install (restart separately)" if any(x.get("original_absent") for x in p["versions"]) else "Confirm exact plan (restart separately)"
                         s.append(form("confirm",label,content))
                     s.append(form("cancel","Cancel",secondary=True))
                 s.append('</div>')
@@ -331,6 +342,7 @@ class Controller:
                     out+='<span class="good">'+('Approved for files-only install' if r.get("unconfigured_install") else 'Approved for individual first installation' if r.get("first_install") else 'Approved compatible update')+'</span>'
                     if r.get("first_install"):out+='<p class="warn">'+esc(r["first_install"]["post_install"])+'</p>'
                     if r.get("unconfigured_install"):out+='<p class="warn">'+esc(r["unconfigured_install"]["post_install"])+'</p>'
+                    if r.get("first_install") or r.get("unconfigured_install") or local:out+='<p class="warn"><b>Manual restart required</b> after installing this release.</p>' 
                     if r.get("local_baseline"):
                         diff=r["local_differences"]
                         out+='<p class="warn">Local files differ from the registered version. Exact backup and individual review required ('+esc(len(diff["extra"]))+' extra, '+esc(len(diff["missing"]))+' missing, '+esc(len(diff["modified"]))+' modified).</p>'
@@ -476,7 +488,7 @@ class Handler(BaseHTTPRequestHandler):
                 }
                 if action=="manage" and str(exc) in management_help:
                     message=management_help[str(exc)]
-                elif action in ("preview_all","preview_selected","preview_rollback","preview_pending_restart","preview_pending_restart_status","preview_pending_cancel","preview_keep_degraded") and str(exc) not in {"CSRF_INVALID","ACTION_INVALID","PLAN_EXPIRED","RESTART_POLICY_INVALID","POST_FIELDS_INVALID"}:
+                elif action in ("preview_all","preview_selected","preview_rollback","preview_pending_restart","preview_pending_restart_status","preview_pending_restart_top","preview_pending_cancel","preview_keep_degraded") and str(exc) not in {"CSRF_INVALID","ACTION_INVALID","PLAN_EXPIRED","RESTART_POLICY_INVALID","POST_FIELDS_INVALID"}:
                     message={"ROLLBACK_DOMAINS_MUST_BE_SELECTED":"Reselect all affected components in Managed components before reviewing rollback.","FIRST_INSTALL_CONFIG_ENTRY_EXISTS":"A configuration entry exists. Preserve its settings and remove it only after review before attempting this file update or rollback.","CONFIG_ENTRY_REGISTRY_UNAVAILABLE":"Cannot verify the local configuration-entry registry; no file changes are authorised.","FIRST_INSTALL_SINGLE_ONLY":"Select every required first-install component explicitly in the combined plan, not Update All.","FIRST_INSTALL_EXPLICIT_RESTART_REQUIRED":"Review this first installation with an explicit restart.","LOCAL_BASELINE_SINGLE_ONLY":"Explicitly select every component in this local-folder batch.","LOCAL_BASELINE_EXPLICIT_RESTART_REQUIRED":"Review this local-folder update with an explicit restart."}.get(str(exc),str(exc))
                 else:raise
                 with self.server.controller.guard:
