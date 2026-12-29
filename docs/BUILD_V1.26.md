@@ -1,0 +1,10 @@
+# V1.26 — Copy local file comparison
+Baseline App Store main 2dc8d6c369491f8480d1330d4ab3bc5d2ec1b7a0 (server.py, config, README and changelog locally verified against exact remote blobs). App version 1.0.26.
+
+Request: restore a copy button for per-component Local file comparison, including SQL. Each detailed CC comparison and its duplicate in status output now has an explicit Copy file comparison button. The copied value identifies the domain, local/registered original version and pinned commit, then all difference entries with exact relative filename, reason, expected/local sizes and SHA-256 hashes. No raw file content, source credential, arbitrary exception messages, full journal, paths outside the component, configuration or tokens. Validate inventory syntax and coherent reason, size/hash pairs, and known credential-shaped filename refusal; malformed data is explicitly not copyable, no partial output. Large valid reports can be copied in full up to the existing inventory tree union bound (4096 entries, 4 MiB text). No copy control when no unique comparison exists.
+
+Use separate clipboard UI script and CSP hash; preserve the existing reviewed Copy error features. Buttons have type=button; no POST, selected checkbox or scroll changes. If navigator.clipboard is unavailable/denied, expose readonly text, focus preventScroll, select full content, and give an honest manual copy instruction. No false success notice.
+
+No change to catalogue, runtime probes, eligibility, any transaction/rollback/restart logic, private repo or HA. Installation uses the normal HA App Store update, not a HA Core restart. Do not interrupt a running transaction.
+
+Tests: 163 isolated Python unittest cases passed, including three new tests for full safe comparison output (all four difference kinds, large report, malformed metadata), actual local HTTP rendering in card and output log with CSP, no file mutation/restart, actual JavaScript VM clipboard success/denied/unavailable path. Existing Copy error, selection retention, cancel scroll and transaction tests all pass. No real HA ingress/iOS clipboard permissions or visual rendering tested.

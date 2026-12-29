@@ -198,11 +198,60 @@ def requirements_html(r,individual,excluded,*,apply_enabled,transaction_clear,ki
         out+='<li class="requirement requirement-'+key+'"><span aria-hidden="true">'+icon+'</span> <b>'+esc(label)+'</b> <small class="requirement-state">'+esc(state)+'</small><div class="requirement-detail">'+esc(detail)+((' <code>'+esc(code)+'</code>') if code else '')+'</div></li>'
     return out+'</ul></details>'
 
+_FILE_COMPARISON_REASONS={"EXTRA_LOCAL_FILE":"Extra local file","MISSING_LOCAL_FILE":"Missing local file","SIZE_MISMATCH":"Size differs","CONTENT_HASH_MISMATCH":"Content differs (same size)"}
+# Only typed, bounded inventory metadata; no file contents, configuration,
+# exception messages, arbitrary report error text, credentials or journal.
+def file_report_copy_text(report):
+    if not isinstance(report,dict):return None
+    domain,local,expected,pin=(report.get(k) for k in ("domain","installed_version","comparison_version","comparison_commit"))
+    if not isinstance(domain,str) or not DOMAIN.fullmatch(domain):return None
+    rows=report.get("mismatches")
+    if not isinstance(rows,list) or not rows or len(rows)>MAX_FILES*2:return None
+    if not all(isinstance(x,str) and len(x)<=32 and VERSION.fullmatch(x) for x in (local,expected)):return None
+    if not isinstance(pin,str) or not SHA.fullmatch(pin):return None
+    lines=[domain,"Local "+local+" compared with GitHub "+expected+" (original installed version, not the update target).","Pinned source: "+pin,"Differences: "+str(len(rows))]
+    seen=set()
+    for item in rows:
+        if not isinstance(item,dict):return None
+        path,reason=item.get("path"),item.get("reason")
+        try:path_parts(path)
+        except Rejected:return None
+        if path.casefold() in seen or not isinstance(reason,str) or reason not in _FILE_COMPARISON_REASONS:return None
+        # An anomalous credential-shaped filename is not a shareable report.
+        if re.search(r"(?:github_pat_|gh[pousr]_)[A-Za-z0-9_]{20,}",path,re.I):return None
+        seen.add(path.casefold())
+        pair=[]
+        for prefix in ("expected","local"):
+            size,digest=item.get(prefix+"_size"),item.get(prefix+"_sha256")
+            if size is None and digest is None:pair.append(None)
+            elif type(size) is int and 0<=size<=MAX_FILE and isinstance(digest,str) and DIGEST.fullmatch(digest):pair.append((size,digest))
+            else:return None
+        a,b=pair
+        if reason=="EXTRA_LOCAL_FILE":valid=a is None and b is not None
+        elif reason=="MISSING_LOCAL_FILE":valid=a is not None and b is None
+        elif reason=="SIZE_MISMATCH":valid=a is not None and b is not None and a[0]!=b[0]
+        else:valid=a is not None and b is not None and a[0]==b[0] and a[1]!=b[1]
+        if not valid:return None
+        lines.extend(["",path,_FILE_COMPARISON_REASONS[reason],"GitHub: "+(str(a[0])+" bytes" if a else "not present")+" · Local: "+(str(b[0])+" bytes" if b else "not present"),"GitHub SHA-256: "+(a[1] if a else "—"),"Local SHA-256: "+(b[1] if b else "—")])
+    # Maximum union of two allowed 2048-file trees, including 512-char paths.
+    # Refuse rather than silently truncate exceptional metadata.
+    text="\n".join(lines)
+    return text if len(text)<=4*1024*1024 else None
+
+def file_report_copy_html(report):
+    value=file_report_copy_text(report)
+    if value is None:
+        return '<p class="muted">No complete verified comparison available to copy.</p>'
+    return ('<div class="copy-file-control"><button type="button" class="secondary copy-file-button" aria-label="Copy file comparison">Copy file comparison</button>'
+            '<span class="copy-feedback" role="status" aria-live="polite"></span>'
+            '<textarea class="copy-file-text" aria-label="File comparison text for manual copy" readonly hidden rows="8">'+esc(value)+'</textarea></div>')
+
 def file_report_html(report):
     out='<p><b>'+esc(report["domain"])+'</b><br>'
     if not report.get("mismatches"):
-        return out+esc(report.get("error") or "No unique registered version to compare; installed files cannot be verified.")+'</p>'
+        return out+esc(report.get("error") or "No unique registered version to compare; installed files cannot be verified.")+'</p>'+file_report_copy_html(report)
     out+='Local '+esc(report["installed_version"])+' compared with GitHub '+esc(report["comparison_version"])+' (original installed version, not the update target).<br><small class="muted">Pinned source: <code>'+esc(report["comparison_commit"])+'</code></small></p>'
+    out+=file_report_copy_html(report)
     for item in report["mismatches"]:
         names={"EXTRA_LOCAL_FILE":"Extra local file","MISSING_LOCAL_FILE":"Missing local file","SIZE_MISMATCH":"Size differs","CONTENT_HASH_MISMATCH":"Content differs (same size)"}
         actual="not present" if item["local_size"] is None else str(item["local_size"])+" bytes"
@@ -242,7 +291,7 @@ dialog.restart-confirmation{position:fixed;inset:0;margin:auto;width:min(92vw,47
 main{padding:10px;max-width:100%}h1{font-size:1.5rem;margin:4px 0}h2{font-size:1.15rem}.layout{display:flex;flex-direction:column;gap:6px}.inventory{width:100%}.side{order:-1;top:0;width:100%;max-height:65vh;overflow:auto;background:#151b25;z-index:2;padding:4px 0}.status-summary{display:list-item;position:sticky;top:0;z-index:1;min-height:44px;padding:12px;background:#202a39;border:1px solid #3d495c;border-radius:10px;overflow-wrap:anywhere}.status-drawer[open] .status-summary{margin-bottom:8px}.side .panel{margin:0 0 8px}.events{max-height:30vh}.card{grid-template-columns:minmax(0,1fr);padding:14px 0;gap:4px}.release-card{grid-template-areas:"heading" "versions" "actions"}.card-versions{padding:8px 10px;background:#182332;border-radius:6px}.panel{padding:12px;max-width:100%}.inline-review{margin:8px 0;padding:10px}button{min-height:44px;width:100%;margin:4px 0;white-space:normal}label{min-height:44px;padding:8px 0;line-height:1.5}summary:not(.status-summary){min-height:38px;padding:8px 0}pre{font-size:.78rem;padding:8px;max-width:100%;max-height:45vh}code, small{overflow-wrap:anywhere}
 }
 .preview-selection-refused{border-left-color:var(--u-warn);scroll-margin-top:80px}.preview-selection-refused:focus-visible{outline:3px solid var(--u-link)}.requirements-checklist{border:1px solid var(--u-border);border-radius:6px;padding:8px}.requirements-list{list-style:none;padding:0;margin:6px 0}.requirement{padding:5px 0;border-bottom:1px solid var(--u-border);overflow-wrap:anywhere}.requirement:last-child{border-bottom:0}.requirement-detail{padding-left:1em;font-size:.86rem}.requirement-state{font-weight:bold}.requirement-met .requirement-state{color:var(--u-approved)}.requirement-action .requirement-state{color:var(--u-warn)}.requirement-failed .requirement-state{color:var(--u-blocked-line)}.requirement-unknown .requirement-state{color:var(--u-muted)}
-.copy-error-control{margin:8px 0;min-width:0}.copy-error-button{min-height:44px}.copy-feedback{display:block;overflow-wrap:anywhere;font-size:.9rem}.copy-error-text{width:100%;max-width:100%;font:inherit;color:var(--u-text);background:var(--u-panel);border:1px solid var(--u-border);border-radius:6px;padding:8px;resize:vertical}.copy-error-text[hidden]{display:none}
+.copy-error-control,.copy-file-control{margin:8px 0;min-width:0}.copy-error-button,.copy-file-button{min-height:44px}.copy-feedback{display:block;overflow-wrap:anywhere;font-size:.9rem}.copy-error-text,.copy-file-text{width:100%;max-width:100%;font:inherit;color:var(--u-text);background:var(--u-panel);border:1px solid var(--u-border);border-radius:6px;padding:8px;resize:vertical}.copy-error-text[hidden],.copy-file-text[hidden]{display:none}
  /* Eligible/blocked/review states remain legible without colour. HA theme
    variables are respected if supplied; the ingress iframe otherwise follows
    system light/dark preference with high-contrast fallbacks. */
@@ -267,6 +316,8 @@ SELECTION_JS="""(()=>{const marker=document.getElementById('selection-context');
 SELECTION_HASH=base64.b64encode(hashlib.sha256(SELECTION_JS.encode()).digest()).decode()
 COPY_JS="""(()=>{document.querySelectorAll('.copy-error-control').forEach(box=>{const button=box.querySelector('.copy-error-button'),text=box.querySelector('.copy-error-text'),feedback=box.querySelector('.copy-feedback');if(!button||!text||!feedback)return;let busy=false;const fallback=()=>{text.hidden=false;feedback.textContent='Clipboard not available. Use system Copy, or long-press the text to select and copy it.';try{text.focus({preventScroll:true});text.select();text.setSelectionRange(0,text.value.length)}catch(_){}};button.addEventListener('click',async event=>{event.preventDefault();if(busy)return;busy=true;try{if(!navigator.clipboard||typeof navigator.clipboard.writeText!=='function'){fallback();return}await navigator.clipboard.writeText(text.value);text.hidden=true;feedback.textContent='Copied error.'}catch(_){fallback()}finally{busy=false}})})})();"""
 COPY_HASH=base64.b64encode(hashlib.sha256(COPY_JS.encode()).digest()).decode()
+FILE_COPY_JS=COPY_JS.replace("copy-error","copy-file").replace("Copied error.","Copied file comparison.")
+FILE_COPY_HASH=base64.b64encode(hashlib.sha256(FILE_COPY_JS.encode()).digest()).decode()
 class Controller:
     def __init__(self,engine):
         self.engine=engine;self.csrf=secrets.token_urlsafe(32);self.guard=threading.RLock()
@@ -430,7 +481,7 @@ class Controller:
                 return '<form method="post" action="">'+csrf+content+'<button '+('class="secondary" ' if secondary else '')+'name="action" value="'+esc(action)+'">'+esc(label)+'</button></form>'
             s=['<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>TOFOS Updater</title><style>',CSS,'</style>']
             if self.running:s.append('<meta http-equiv="refresh" content="4">')
-            s.append('</head><body><main><h1>TOFOS Updater · V1.25</h1><p class="muted">Private, version-pinned custom components</p><div class="layout"><section class="inventory">')
+            s.append('</head><body><main><h1>TOFOS Updater · V1.26</h1><p class="muted">Private, version-pinned custom components</p><div class="layout"><section class="inventory">')
             s.append('<div class="panel"><b>Core:</b> '+esc(v.get("core_version") or "Not checked")+' · '+esc(v.get("core_health"))+'<br><b>Mode:</b> '+('Writes enabled; approved releases only' if v.get("apply_enabled") else '<span class="warn">Read-only / file verification</span>')+'<p class="message" role="status" aria-live="polite">'+esc(display_message)+'</p>'+copy_error_html(self.copy_error))
             if self.running:s.append('<p class="warn">A job is running. You can leave this page. The independent App continues.</p>')
             else:
@@ -757,7 +808,7 @@ class Controller:
                     s.append('<div class="event"><b>'+esc(event.get("phase"))+'</b><small>'+esc(event.get("utc"))+'</small>'+esc(event.get("detail"))+'</div>')
                 s.append('</div><details id="full-journal"><summary>Full transaction journal</summary><pre>'+rowtext(j)+'</pre></details>')
             else:s.append('<p class="muted">Waiting for a transaction.</p>')
-            s.append('</div></details></aside></div><p class="muted">Staging build. Sync does not modify HA. Runtime checks are not functional acceptance.</p></main><script>'+RESPONSIVE_JS+'</script><script>'+SCROLL_JS+'</script><script>'+CONFIRM_JS+'</script><script>'+SELECTION_JS+'</script><script>'+BATCH_JS+'</script><script>'+COPY_JS+'</script></body></html>')
+            s.append('</div></details></aside></div><p class="muted">Staging build. Sync does not modify HA. Runtime checks are not functional acceptance.</p></main><script>'+RESPONSIVE_JS+'</script><script>'+SCROLL_JS+'</script><script>'+CONFIRM_JS+'</script><script>'+SELECTION_JS+'</script><script>'+BATCH_JS+'</script><script>'+COPY_JS+'</script><script>'+FILE_COPY_JS+'</script></body></html>')
             return "".join(s).encode()
 
 class Handler(BaseHTTPRequestHandler):
@@ -773,7 +824,7 @@ class Handler(BaseHTTPRequestHandler):
         self.send_response(code)
         self.send_header("Content-Type",typ);self.send_header("Content-Length",str(len(content)))
         self.send_header("Cache-Control","no-store");self.send_header("X-Content-Type-Options","nosniff")
-        self.send_header("Content-Security-Policy","default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; script-src 'sha256-"+SCRIPT_HASH+"' 'sha256-"+RESPONSIVE_HASH+"' 'sha256-"+CONFIRM_HASH+"' 'sha256-"+BATCH_HASH+"' 'sha256-"+COPY_HASH+"' 'sha256-"+SELECTION_HASH+"'; base-uri 'none'; frame-ancestors 'self'")
+        self.send_header("Content-Security-Policy","default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; script-src 'sha256-"+SCRIPT_HASH+"' 'sha256-"+RESPONSIVE_HASH+"' 'sha256-"+CONFIRM_HASH+"' 'sha256-"+BATCH_HASH+"' 'sha256-"+COPY_HASH+"' 'sha256-"+FILE_COPY_HASH+"' 'sha256-"+SELECTION_HASH+"'; base-uri 'none'; frame-ancestors 'self'")
         self.send_header("Referrer-Policy","no-referrer");self.end_headers()
         self.wfile.write(content)
     def do_GET(self):

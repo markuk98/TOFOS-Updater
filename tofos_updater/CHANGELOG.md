@@ -1,3 +1,7 @@
+# V1.26 — staged
+
+Copy each complete validated local file comparison including domain, installed version, pinned source and exact filenames, sizes and hashes. Existing reviewed error copy, selection, scroll and restart behavior unchanged.
+
 # V1.25 — staged
 
 Preserve safe checkbox selection and originating viewport after refusal or cancel; inline refusal near Review selected. Changed source, local files, management, Sync or unselectable controls invalidate the saved selection. No automatic preview or apply. Exact compatible catalogued-group preview offers the full named eligible group without requiring individual checkbox navigation.
