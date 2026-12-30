@@ -1,0 +1,2 @@
+# TOFOS Updater V1.30
+Parent .29 c42598b2f5f1600574ba2652fd9cbe358eb789ec. Extend existing strict Shed beta runtime probe to exact .05, preserving .02/.03/.04 for installed/rollback verification; keep arbitrary versions and services rejected. Version header and changelog. No restart authority or recovery change, nothing capable of enabling writes. Existing suite includes exact version, service envelope and fresh OFF-only response constraints. 173 offline tests passed.

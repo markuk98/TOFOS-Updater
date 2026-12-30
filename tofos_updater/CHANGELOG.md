@@ -1,3 +1,7 @@
+# V1.30 — staged
+
+Exact Shed beta 4.0.5 read-only proof, retaining earlier versions and all recovery safeguards.
+
 # V1.29 — staged
 
 Explicit evidence-based recovery of ambiguous restart acknowledgement; no repeat restart and no safety bypass.
