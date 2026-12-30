@@ -1,3 +1,6 @@
+## V1.35
+- Show exact reviewed component names and version changes immediately before confirmation. Checks mean preview only; warnings remain prominent. Retain the pinned bottom progress dock.
+
 ## V1.34
 - All routine job/status output now in one persistent bottom dock with consistent running, waiting, complete and error colours. Expand details/copy errors without scrolling. No installer behavior change.
 

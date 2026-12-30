@@ -273,6 +273,21 @@ def file_report_html(report):
         out+='<div class="event"><b>'+esc(item["path"])+'</b><br><span class="warn">'+esc(names[item["reason"]])+'</span><br>GitHub: '+esc(expected)+' · Local: '+esc(actual)
         out+='<br><small>GitHub SHA-256: <code>'+esc(item["expected_sha256"] or "—")+'</code></small><small>Local SHA-256: <code>'+esc(item["local_sha256"] or "—")+'</code></small></div>'
     return out
+def reviewed_versions_html(versions,entries):
+    """Display only exact reviewed apply rows; a tick describes preview, not installation."""
+    out=['<section class="review-versions" id="review-versions" aria-label="Updates in reviewed plan"><h3>Updates in this plan · '+esc(len(versions))+'</h3><p class="muted">✓ Plan checked · not installed yet. Review any warnings below.</p><ul>']
+    for row in versions:
+        domain=row["domain"]
+        ident=domain+"@"+str(row["to"])
+        name=entries.get(ident,{}).get("name") or domain
+        if name.startswith("TOFOS "):name=name[6:]
+        controlled=any(row.get(k) for k in ("first_install","unconfigured_install","local_baseline","local_dependencies"))
+        before="Not installed" if row.get("original_absent") else (version_label(row.get("from")) or "Unknown")
+        after=version_label(row.get("to")) or "Unknown"
+        out.append('<li><span class="review-version-name">'+esc(name)+'</span><span class="review-version-change">'+esc(before)+' → '+esc(after)+'</span><span class="'+('warn' if controlled else 'good')+'" aria-label="'+('Explicit review required' if controlled else 'Plan checked')+'">'+('⚠ Review' if controlled else '✓')+'</span></li>')
+    out.append('</ul></section>')
+    return ''.join(out)
+
 def default_options():
     return {"github_token":"","github_repository":REPO,"catalog_ref":"tofos-updater-v1-00","catalogue_path":CATALOG_PATH,"primary_allow_approved_installs":False,"additional_sources":[],"enable_apply":False,
             "allowed_domains":[], # legacy migration seed only; not a visible option
@@ -297,7 +312,7 @@ h1{font-size:1.8rem;margin:8px 0}h2{font-size:1.25rem;margin:18px 0 9px}p{line-h
 .warn{color:#fbd38d}.muted{color:#b7c6d6}.good{color:#9ce0c1}.update-available{display:inline-flex;align-items:center;gap:5px;color:#7de0a5}
 button{font:inherit;padding:10px 15px;border:1px solid #7aa0d9;border-radius:8px;color:white;background:#34588c;cursor:pointer;margin:4px}
 a{color:#a9cfff}button.secondary{background:#273549}.badge{border-radius:5px;font-size:0.82rem;padding:3px 6px;background:#344256}
-.inline-review{min-width:0;grid-column:1/-1;border-left:4px solid #8ab4f8}.cc-action{margin-top:8px}.card{display:grid;grid-template-columns:minmax(0,2fr) minmax(0,1fr);gap:8px;padding:12px 0;border-bottom:1px solid #3d495c}
+.review-versions{margin:14px 0;padding:10px;border:1px solid var(--u-border);border-radius:8px}.review-versions h3{margin:0 0 4px;font-size:1rem}.review-versions p{margin:4px 0;font-size:.86rem}.review-versions ul{list-style:none;margin:6px 0 0;padding:0}.review-versions li{display:flex;gap:8px;align-items:baseline;flex-wrap:wrap;padding:6px 0;border-top:1px solid var(--u-border)}.review-version-name{flex:1 1 110px;font-weight:600;min-width:0;overflow-wrap:anywhere}.review-version-change{white-space:normal;overflow-wrap:anywhere;font-variant-numeric:tabular-nums}.review-versions .good,.review-versions .warn{font-weight:700}.inline-review{min-width:0;grid-column:1/-1;border-left:4px solid #8ab4f8}.cc-action{margin-top:8px}.card{display:grid;grid-template-columns:minmax(0,2fr) minmax(0,1fr);gap:8px;padding:12px 0;border-bottom:1px solid #3d495c}
 pre{white-space:pre-wrap;word-break:break-word;max-height:430px;overflow:auto;background:#111925;padding:12px;border-radius:8px}
 code{overflow-wrap:anywhere}label{display:block}details{margin:9px 0}summary{cursor:pointer;color:#a9cfff}input[type=checkbox]{width:18px;height:18px;vertical-align:middle;margin:5px}ul{padding-left:24px}
 dialog.restart-confirmation{position:fixed;inset:0;margin:auto;width:min(92vw,470px);max-height:85vh;overflow:auto;padding:20px;background:#202a39;color:#f3f6fa;border:1px solid #7aa0d9;border-radius:14px;z-index:100;box-shadow:0 0 0 100vmax rgba(0,0,0,.62)}dialog.restart-confirmation::backdrop{background:#0009}dialog.restart-confirmation form{display:inline-block}dialog.restart-confirmation button{min-height:44px}
@@ -581,7 +596,7 @@ class Controller:
             s=['<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>TOFOS Updater</title><style>',CSS,'</style>']
             if self.running:s.append('<meta http-equiv="refresh" content="4">')
             elif scheduled:s.append('<meta http-equiv="refresh" content="15">')
-            s.append('</head><body><main><h1>TOFOS Updater · V1.34</h1><p class="muted">Private, version-pinned custom components</p><div class="layout"><section class="inventory">')
+            s.append('</head><body><main><h1>TOFOS Updater · V1.35</h1><p class="muted">Private, version-pinned custom components</p><div class="layout"><section class="inventory">')
             s.append('<div class="panel"><b>Core:</b> '+esc(v.get("core_version") or "Not checked")+' · <span class="'+('good' if v.get("core_health")=="RUNNING" else "warn")+'">'+esc(v.get("core_health"))+'</span><br><b>Mode:</b> '+('Writes enabled; approved releases only' if v.get("apply_enabled") else '<span class="warn">Read-only / file verification</span>'))
             if not self.running:
                 s.append(form("sync","Sync catalogue"))
@@ -724,7 +739,12 @@ class Controller:
                     controlled=any(x.get("first_install") or x.get("unconfigured_install") or x.get("local_baseline") or x.get("local_dependencies") for x in p["versions"])
                     if controlled:s.append('<p class="restart-banner"><b>Manual restart required.</b> This plan includes a first/files-only installation or local file differences. Confirm the files below, then press Restart HA when installation finishes. No automatic restart will occur.</p>')
                     else:s.append('<p class="muted"><b>Restart choice:</b> use the checkbox beside the final confirmation. Checked = automatic restart after configuration passes; unchecked = manual restart.</p>')
-                s.append('<pre>'+rowtext({k:p[k] for k in p if k in ("versions","core","plan_hash","action","ids","probes","activation_evidence")})+'</pre>')
+                technical='<pre>'+rowtext({k:p[k] for k in p if k in ("versions","core","plan_hash","action","ids","probes","activation_evidence")})+'</pre>'
+                if p["kind"]=="apply":
+                    removed=sum(sum(not is_cache(path) for path in x.get("removed",[])) for x in p["versions"])
+                    if removed:s.append('<p class="warn">'+esc(removed)+' non-cache file'+('s' if removed!=1 else '')+' will be removed; expand exact plan for filenames.</p>')
+                    s.append('<details class="review-technical"'+(' open' if controlled else '')+'><summary>Exact plan and technical details</summary>'+technical+'</details>')
+                else:s.append(technical)
                 if p["kind"]=="apply":
                     choice=restart_choice.replace('value="yes">','value="yes" checked>') if p["auto_restart"] else restart_choice
                     ids=''.join('<input type="hidden" name="selected" value="'+esc(i)+'">' for i in p["ids"])
@@ -747,6 +767,7 @@ class Controller:
                     if p.get("activation_evidence")=="TARGET_RUNTIME_VERIFIED_RESTART_ACK_UNCERTAIN":s.append('<p class="warn">Restart acknowledgement was uncertain. Every distinct target runtime is now verified; the original versions are ruled out. Keeping files records this evidence, not a successful restart acknowledgement.</p>')
                 else:s.append('<p>Restore verified backup and request one normal Core restart.</p>')
                 s.append('<p>The bridge, MQTT, SQL data, automations and HA configuration are not changed by this installer.</p>')
+                if p["kind"]=="apply":s.append(reviewed_versions_html(p["versions"],self.engine.entries))
                 trial_rollback=p["kind"]=="rollback" and j and j.get("trial")=="CANARY"
                 can_confirm=bool(v.get("apply_enabled") and not trial_rollback and (p["kind"]=="rollback" or p.get("ids")))
                 if p["kind"]=="keep":can_confirm=bool(j and j.get("phase")=="DEGRADED" and v.get("apply_enabled"))

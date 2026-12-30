@@ -45,3 +45,6 @@ For the exact Daikin commissioning release only, Review & unlock can retain a di
 
 ### Bottom status bar (V1.34)
 All routine jobs report here, regardless of page scroll. Amber means running or waiting, green means complete, red means action is required, neutral means ready/cancelled. Open Details to see the full result and copy the exact error. The transaction selection lock and the journal remain available separately. The progress indicator is indeterminate, not a fabricated percentage.
+
+### Compact confirmation summary (V1.35)
+The confirmation shows every version change in the exact plan, including any required companion release. A green check means plan checked, not installed; amber indicates individual review. Technical details are expandable and remain open for controlled plans; non-cache file removals are called out before the details. The fixed bottom job/status dock remains visible.
