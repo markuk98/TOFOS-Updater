@@ -147,7 +147,7 @@ class Engine:
         try:j=self.read()
         except Exception:return {"phase":"MANUAL_RECOVERY","detail":"JOURNAL_INVALID"}
         if j is None:return None
-        return {k:j.get(k) for k in ("id","phase","detail","updated","events","versions","rollback_probes","trial","auto_restart","pending_since","restarts","functional_acceptance_pending")}
+        return {k:j.get(k) for k in ("id","phase","detail","updated","events","versions","rollback_probes","trial","auto_restart","pending_since","restarts","functional_acceptance_pending","activation_evidence")}
     def _write(self,j,phase,detail):
         j["phase"]=phase;j["detail"]=detail;j["updated"]=utc()
         j.setdefault("events",[]).append({"utc":j["updated"],"phase":phase,"detail":detail})
@@ -811,9 +811,28 @@ class Engine:
         j=self.read()
         require(self.enable_apply,"APPLY_DISABLED")
         require(j and j["phase"]=="DEGRADED" and j.get("trial")!="CANARY","NO_DEGRADED_REVIEW")
+        phases=[e.get("phase") for e in j.get("events",[])]
         require(j.get("restarts")==1 and isinstance(j.get("restart_requested_at"),str)
-                and any(e.get("phase")=="RESTART_ACCEPTED" for e in j.get("events",[]))
-                and not any(e.get("phase") in ("RESTART_AMBIGUOUS","ROLLBACK_REQUIRED","ROLLING_BACK","RESTORED") for e in j.get("events",[])),"RESTART_NOT_VERIFIED")
+                and not any(p in ("ROLLBACK_REQUIRED","ROLLING_BACK","RESTORED","ROLLBACK_RESTART_REQUESTED","ROLLBACK_RESTART_ACCEPTED","ROLLED_BACK") for p in phases),"RESTART_NOT_VERIFIED")
+        accepted="RESTART_ACCEPTED" in phases and "RESTART_AMBIGUOUS" not in phases
+        if not accepted:
+            # A lost acknowledgement does not prove that Core failed to load the
+            # target. Resolve only through positive and distinct runtime evidence,
+            # without ever fabricating a successful Supervisor acknowledgement.
+            require(phases.count("RESTART_REQUESTED")==1 and "RESTART_ACCEPTED" not in phases
+                    and phases.count("RESTART_AMBIGUOUS")<=1 and bool(j["owners"])
+                    and all(not o.get("unconfigured_install") and not o.get("first_install") and not o.get("original_absent")
+                            and isinstance(o.get("original_probe"),dict) and isinstance(o.get("target_probe"),dict)
+                            and version(o["original_probe"].get("runtime_version"))!=version(o["target_probe"].get("runtime_version"))
+                            for o in j["owners"]),"RESTART_NOT_VERIFIED")
+            try:
+                config_at=datetime.fromisoformat(j["config_verified_at"])
+                requested=datetime.fromisoformat(j["restart_requested_at"])
+                require(config_at.tzinfo is not None and requested.tzinfo is not None
+                        and config_at<=requested<=datetime.now(timezone.utc),"RESTART_NOT_VERIFIED")
+            except (KeyError,TypeError,ValueError):
+                raise Rejected("RESTART_NOT_VERIFIED") from None
+            self._pending_release_gate(j)
         self._pending_files(j)
         state,cfg=self.supervisor.health()
         require(state=="RUNNING" and self.supervisor.migration() is False and cfg.get("version")==j["core"],"CORE_NOT_READY_OR_MIGRATION")
@@ -823,10 +842,16 @@ class Engine:
             if o.get("unconfigured_install"):
                 result=self._probe_owner(o,cfg,True,j["restart_requested_at"])
             else:
-                result=self.supervisor.runtime_probe(o["target_probe"],cfg,j["restart_requested_at"],review_not_ready=True)
-            require(result in ("LOADED_VERSION_VERIFIED","UNCONFIGURED_FILES_VERIFIED") or result.startswith("LOADED_VERSION_NOT_READY:"),"INSTALLED_RUNTIME_NOT_VERIFIED:"+d+":"+result)
+                result=self.supervisor.runtime_probe(o["target_probe"],cfg,j["restart_requested_at"],review_not_ready=accepted)
+            if not accepted:
+                require(result=="LOADED_VERSION_VERIFIED","INSTALLED_RUNTIME_NOT_VERIFIED:"+d+":"+result)
+                original=self.supervisor.runtime_probe(o["original_probe"],cfg)
+                require(original=="VERSION_MISMATCH","ORIGINAL_RUNTIME_NOT_RULED_OUT:"+d+":"+original)
+            else:
+                require(result in ("LOADED_VERSION_VERIFIED","UNCONFIGURED_FILES_VERIFIED") or result.startswith("LOADED_VERSION_NOT_READY:"),"INSTALLED_RUNTIME_NOT_VERIFIED:"+d+":"+result)
             probes[d]=result
         plan={"id":j["id"],"core":j["core"],"versions":j["versions"],"probes":probes,
+              "activation_evidence":"RESTART_ACCEPTED" if accepted else "TARGET_RUNTIME_VERIFIED_RESTART_ACK_UNCERTAIN",
               "action":"Keep installed files; no restart; functional issues remain separate",
               "files":{o["domain"]:o["target_identity"] for o in j["owners"]}}
         return dict(plan,plan_hash=hash_bytes(canonical(plan)))
@@ -841,8 +866,11 @@ class Engine:
             require(p["plan_hash"]==plan_hash,"STALE_DEGRADED_REVIEW")
             j=self.read()
             j["rollback_probes"]=p["probes"]
+            j["activation_evidence"]=p["activation_evidence"]
             j["functional_acceptance_pending"]={d:r for d,r in p["probes"].items() if r.startswith("LOADED_VERSION_NOT_READY:")}
             detail="Installed files and runtime versions verified; operator kept release; functional acceptance pending" if j["functional_acceptance_pending"] else "Installed files and fresh runtime verified on recheck; no additional restart"
+            if p["activation_evidence"]=="TARGET_RUNTIME_VERIFIED_RESTART_ACK_UNCERTAIN":
+                detail="Exact installed files and distinct fresh target runtimes verified; original restart acknowledgement remains uncertain; operator kept files; no additional restart"
             self._write(j,"COMPLETED",detail)
             return self.public_journal()
 

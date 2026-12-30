@@ -1,3 +1,7 @@
+# V1.29 — staged
+
+Explicit evidence-based recovery of ambiguous restart acknowledgement; no repeat restart and no safety bypass.
+
 # V1.28 — staged
 
 Admit only exact Shed beta 4.0.4 to the existing strict read-only runtime probe. Do not broaden service access or permit active updates.

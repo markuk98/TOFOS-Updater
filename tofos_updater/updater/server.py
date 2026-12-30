@@ -29,6 +29,8 @@ _COPY_FIXED_CODES={
     "TWO_RELEASES_ONE_DOMAIN":"Select only one release per component.",
     "INSTALLED_CONSUMER_DEPENDENCY_UNPROVEN":"An installed consumer dependency cannot be verified. Review its installed version and catalogue contract.",
     "CORE_NOT_READY_OR_MIGRATION":"Home Assistant Core is not ready or a database migration is active. Wait for normal Core readiness before trying again.",
+    "RESTART_NOT_VERIFIED":"The restart acknowledgement or activation evidence is incomplete. Review the transaction journal; do not issue another restart just to clear this error.",
+    "CONFIGURATION_NOT_VERIFIED":"The full HA configuration check did not pass; installed files cannot be kept automatically.",
     "GROUP_SELECTION_CHANGED":"The catalogue group or local inventory changed, or a companion is no longer eligible. Sync and review the full group again.",
 }
 _COPY_TX_DETAILS={
@@ -60,6 +62,10 @@ def review_copy_text(exc):
     code=str(exc)
     if code in _COPY_FIXED_CODES:return _COPY_FIXED_CODES[code]+"\nTechnical reason: "+code
     tag,sep,owner=code.partition(":")
+    if tag in {"INSTALLED_RUNTIME_NOT_VERIFIED","ORIGINAL_RUNTIME_NOT_RULED_OUT"} and sep:
+        domain,sep2,result=owner.partition(":")
+        if sep2 and DOMAIN.fullmatch(domain) and result in {"NOT_LOADED","STALE_RUNTIME","NOT_READY","NOT_VERIFIED","VERSION_MISMATCH","SERVICE_MISSING","MANUAL","LOADED_VERSION_VERIFIED"}:
+            return "Recovery review cannot establish the expected runtime for "+domain+". Check the running status before retrying; no files changed.\nTechnical reason: "+code
     if (tag in _COPY_CONTEXT_CODES and (not sep or DOMAIN.fullmatch(owner))
             and isinstance(getattr(exc,"explanation",None),str)
             and exc.explanation.startswith(("Safety block:","Review warning:","Explicit review required"))):
@@ -304,7 +310,7 @@ body{background:var(--u-page);color:var(--u-text)}.panel,.status-summary,dialog.
 
 """
 # Exact static script permitted by hash. No network/credentials/HTML injection.
-SCROLL_JS="""(()=>{const k='tofos-updater-scroll:'+location.pathname;try{const raw=sessionStorage.getItem(k);let saved={y:Number(raw)||0,open:[]};try{const obj=JSON.parse(raw);if(obj&&typeof obj==='object')saved=obj}catch(_){};const details=()=>Array.from(document.querySelectorAll('details[id]'));const open=new Set(Array.isArray(saved.open)?saved.open:[]);details().forEach(d=>{d.open=open.has(d.id)});const locate=el=>el?{id:el.id,top:el.getBoundingClientRect().top}:null;const validAnchor=a=>a&&typeof a.id==='string'&&Number.isFinite(a.top)?a:null;const validOrigin=o=>o&&Number.isFinite(o.y)?{y:o.y,anchor:validAnchor(o.anchor)}:null;let anchor=document.querySelector('meta[http-equiv=refresh]')?validAnchor(saved.anchor):null;let reviewOrigin=(document.getElementById('exact-plan-review')||document.getElementById('restart-confirmation'))?validOrigin(saved.reviewOrigin):null;let cancelOrigin=null;const refused=document.getElementById('preview-selection-refused'),refusedOrigin=refused?validOrigin(saved.reviewOrigin):null;requestAnimationFrame(()=>{const origin=refusedOrigin||saved,a=validAnchor(origin.anchor),el=a&&document.getElementById(a.id);window.scrollTo(0,el?window.scrollY+el.getBoundingClientRect().top-a.top:Number(origin.y)||0);if(refused&&refusedOrigin){try{refused.focus({preventScroll:true});const bounds=refused.getBoundingClientRect();if(Number.isFinite(window.innerHeight)&&(bounds.top<0||bounds.top>window.innerHeight-44))window.scrollTo(0,Math.max(0,window.scrollY+bounds.top-12))}catch(_){}}});const save=()=>{if(cancelOrigin){sessionStorage.setItem(k,JSON.stringify({y:cancelOrigin.y,anchor:cancelOrigin.anchor,open:details().filter(d=>d.open).map(d=>d.id),reviewOrigin:null}));return}if(anchor)anchor=locate(document.getElementById(anchor.id));sessionStorage.setItem(k,JSON.stringify({y:window.scrollY,open:details().filter(d=>d.open).map(d=>d.id),anchor,reviewOrigin}))};document.addEventListener('submit',e=>{const form=e.target,submitter=e.submitter||(form&&typeof form.querySelector==='function'?form.querySelector('button[name=action]'):null),action=submitter?.name==='action'?submitter.value:'';const card=form&&form.closest('.card[id]');anchor=locate(card);if(action==='cancel'&&reviewOrigin){cancelOrigin=reviewOrigin;reviewOrigin=null;save();return}if(action.startsWith('preview_')){const batch=form&&form.closest('#batch-controls');reviewOrigin={y:window.scrollY,anchor:anchor||locate(batch)}}else reviewOrigin=null;save()});window.addEventListener('pagehide',save);}catch(_){}})();"""
+SCROLL_JS="""(()=>{const k='tofos-updater-scroll:'+location.pathname;try{const raw=sessionStorage.getItem(k);let saved={y:Number(raw)||0,open:[]};try{const obj=JSON.parse(raw);if(obj&&typeof obj==='object')saved=obj}catch(_){};const details=()=>Array.from(document.querySelectorAll('details[id]'));const open=new Set(Array.isArray(saved.open)?saved.open:[]);details().forEach(d=>{d.open=open.has(d.id)});const locate=el=>el?{id:el.id,top:el.getBoundingClientRect().top}:null;const validAnchor=a=>a&&typeof a.id==='string'&&Number.isFinite(a.top)?a:null;const validOrigin=o=>o&&Number.isFinite(o.y)?{y:o.y,anchor:validAnchor(o.anchor)}:null;let anchor=document.querySelector('meta[http-equiv=refresh]')?validAnchor(saved.anchor):null;let reviewOrigin=(document.getElementById('exact-plan-review')||document.getElementById('restart-confirmation'))?validOrigin(saved.reviewOrigin):null;let cancelOrigin=null;const refused=document.getElementById('preview-selection-refused'),refusedOrigin=refused?validOrigin(saved.reviewOrigin):null;requestAnimationFrame(()=>{const origin=refusedOrigin||saved,a=validAnchor(origin.anchor),el=a&&document.getElementById(a.id);window.scrollTo(0,el?window.scrollY+el.getBoundingClientRect().top-a.top:Number(origin.y)||0);if(refused&&refusedOrigin){try{refused.focus({preventScroll:true});const bounds=refused.getBoundingClientRect();if(Number.isFinite(window.innerHeight)&&(bounds.top<0||bounds.top>window.innerHeight-44))window.scrollTo(0,Math.max(0,window.scrollY+bounds.top-12))}catch(_){}}const recovery=document.getElementById('exact-plan-review');if(recovery?.dataset?.reviewKind==='keep'&&reviewOrigin){try{recovery.focus({preventScroll:true});window.scrollTo(0,Math.max(0,window.scrollY+recovery.getBoundingClientRect().top-70))}catch(_){}}});const save=()=>{if(cancelOrigin){sessionStorage.setItem(k,JSON.stringify({y:cancelOrigin.y,anchor:cancelOrigin.anchor,open:details().filter(d=>d.open).map(d=>d.id),reviewOrigin:null}));return}if(anchor)anchor=locate(document.getElementById(anchor.id));sessionStorage.setItem(k,JSON.stringify({y:window.scrollY,open:details().filter(d=>d.open).map(d=>d.id),anchor,reviewOrigin}))};document.addEventListener('submit',e=>{const form=e.target,submitter=e.submitter||(form&&typeof form.querySelector==='function'?form.querySelector('button[name=action]'):null),action=submitter?.name==='action'?submitter.value:'';const card=form&&form.closest('.card[id]');anchor=locate(card);if(action==='cancel'&&reviewOrigin){cancelOrigin=reviewOrigin;reviewOrigin=null;save();return}if(action.startsWith('preview_')){const batch=form&&form.closest('#batch-controls');reviewOrigin={y:window.scrollY,anchor:anchor||locate(batch)}}else reviewOrigin=null;save()});window.addEventListener('pagehide',save);}catch(_){}})();"""
 RESPONSIVE_JS="""(()=>{const drawer=document.querySelector('.status-drawer');if(!drawer)return;const narrow=window.matchMedia('(max-width:900px)'),key='tofos-updater-status:'+location.pathname;let mobileOpen=false;try{mobileOpen=sessionStorage.getItem(key)==='open'}catch(_){}const setLayout=()=>{drawer.open=!narrow.matches||mobileOpen};setLayout();drawer.addEventListener('toggle',()=>{if(!narrow.matches)return;mobileOpen=drawer.open;try{sessionStorage.setItem(key,mobileOpen?'open':'closed')}catch(_){}});if(narrow.addEventListener)narrow.addEventListener('change',setLayout);else narrow.addListener(setLayout)})();"""
 SCRIPT_HASH=base64.b64encode(hashlib.sha256(SCROLL_JS.encode()).digest()).decode()
 RESPONSIVE_HASH=base64.b64encode(hashlib.sha256(RESPONSIVE_JS.encode()).digest()).decode()
@@ -481,7 +487,7 @@ class Controller:
                 return '<form method="post" action="">'+csrf+content+'<button '+('class="secondary" ' if secondary else '')+'name="action" value="'+esc(action)+'">'+esc(label)+'</button></form>'
             s=['<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>TOFOS Updater</title><style>',CSS,'</style>']
             if self.running:s.append('<meta http-equiv="refresh" content="4">')
-            s.append('</head><body><main><h1>TOFOS Updater · V1.27</h1><p class="muted">Private, version-pinned custom components</p><div class="layout"><section class="inventory">')
+            s.append('</head><body><main><h1>TOFOS Updater · V1.29</h1><p class="muted">Private, version-pinned custom components</p><div class="layout"><section class="inventory">')
             s.append('<div class="panel"><b>Core:</b> '+esc(v.get("core_version") or "Not checked")+' · '+esc(v.get("core_health"))+'<br><b>Mode:</b> '+('Writes enabled; approved releases only' if v.get("apply_enabled") else '<span class="warn">Read-only / file verification</span>')+'<p class="message" role="status" aria-live="polite">'+esc(display_message)+'</p>'+copy_error_html(self.copy_error))
             if self.running:s.append('<p class="warn">A job is running. You can leave this page. The independent App continues.</p>')
             else:
@@ -495,6 +501,8 @@ class Controller:
                 if phase=="RESTART_PENDING" and str((j or {}).get("detail","")).startswith("Dependency review required"):
                     guidance="A dependency review is outstanding. Resolve the reported dependency or cancel the pending update before attempting restart."
                 s.append('<div class="selection-lock restart-banner" role="alert"><b>Update selection locked · '+esc(phase)+'</b><p>'+esc(guidance)+'</p><p>Batch and management checkboxes are unavailable until this transaction is resolved.</p>'+copy_error_html(transaction_copy_text(j)))
+                if self.selection_result=="recovery_refused":
+                    s.append('<div id="preview-selection-refused" class="preview-selection-refused message" role="alert" tabindex="-1"><b>Recovery review not completed</b><p>'+esc(display_message)+'</p><p>No installed files or restart state were changed.</p>'+copy_error_html(self.copy_error)+'</div>')
                 if not self.running and not self.preview and j.get("trial")!="CANARY" and v.get("apply_enabled"):
                     if phase=="DEGRADED":s.append(form("preview_keep_degraded","Review installed version",secondary=True))
                     elif phase=="RESTART_PENDING":s.append(form("preview_pending_restart_top","Restart HA"))
@@ -603,12 +611,12 @@ class Controller:
                 return '<div class="cc-action">'+out+'</div>' if out else ""
             def render_review():
                 if not p:return
-                s.append('<div class="panel inline-review" id="exact-plan-review"><h2>Review '+esc(p["kind"])+' plan</h2>')
+                s.append('<div class="panel inline-review" id="exact-plan-review" tabindex="-1" data-review-kind="'+esc(p["kind"])+'"><h2>Review '+esc(p["kind"])+' plan</h2>')
                 if p["kind"]=="apply":
                     controlled=any(x.get("first_install") or x.get("unconfigured_install") or x.get("local_baseline") or x.get("local_dependencies") for x in p["versions"])
                     if controlled:s.append('<p class="restart-banner"><b>Manual restart required.</b> This plan includes a first/files-only installation or local file differences. Confirm the files below, then press Restart HA when installation finishes. No automatic restart will occur.</p>')
                     else:s.append('<p class="muted"><b>Restart choice:</b> use the checkbox beside the final confirmation. Checked = automatic restart after configuration passes; unchecked = manual restart.</p>')
-                s.append('<pre>'+rowtext({k:p[k] for k in p if k in ("versions","core","plan_hash","action","ids","probes")})+'</pre>')
+                s.append('<pre>'+rowtext({k:p[k] for k in p if k in ("versions","core","plan_hash","action","ids","probes","activation_evidence")})+'</pre>')
                 if p["kind"]=="apply":
                     choice=restart_choice.replace('value="yes">','value="yes" checked>') if p["auto_restart"] else restart_choice
                     ids=''.join('<input type="hidden" name="selected" value="'+esc(i)+'">' for i in p["ids"])
@@ -623,7 +631,9 @@ class Controller:
                     else:s.append('<p class="muted">Choose whether to restart in the confirmation below.</p>')
                     s.append('<p>Install files and check configuration, then '+('use explicit Restart HA. Setup and runtime acceptance remain separate.' if first or any(x.get("local_baseline") or x.get("local_dependencies") for x in p["versions"]) else 'restart once automatically if checked; otherwise wait for explicit Restart HA.')+'</p>')
                 elif p["kind"]=="pending":s.append('<p>'+('Restart HA once after rechecking pending files and configuration.' if p["action"]=="restart" else 'Restore verified original files without a restart if original runtime is still verified.')+'</p>')
-                elif p["kind"]=="keep":s.append('<p class="warn">Keep the verified installed files without another restart. Any NOT_READY status remains a functional issue; this will not claim that the integration is healthy. Exact backups remain intact.</p>')
+                elif p["kind"]=="keep":
+                    s.append('<p class="warn">Keep the verified installed files without another restart. Any NOT_READY status remains a functional issue; this will not claim that the integration is healthy. Exact backups remain intact.</p>')
+                    if p.get("activation_evidence")=="TARGET_RUNTIME_VERIFIED_RESTART_ACK_UNCERTAIN":s.append('<p class="warn">Restart acknowledgement was uncertain. Every distinct target runtime is now verified; the original versions are ruled out. Keeping files records this evidence, not a successful restart acknowledgement.</p>')
                 else:s.append('<p>Restore verified backup and request one normal Core restart.</p>')
                 s.append('<p>The bridge, MQTT, SQL data, automations and HA configuration are not changed by this installer.</p>')
                 trial_rollback=p["kind"]=="rollback" and j and j.get("trial")=="CANARY"
@@ -757,7 +767,7 @@ class Controller:
                 categories[key].append((d,rows))
             categories["updates"].sort(key=lambda item:({"eligible":0,"review":1,"blocked":2,"current":3}[card_kind(item[1])],
                 (discovered.get(item[0],{}).get("name") or newest(item[1])["name"]).casefold(),item[0]))
-            if p and review_card is None and p["kind"]=="apply":render_review()
+            if p and review_card is None and p["kind"] in ("apply","keep"):render_review()
             for key,label in (("updates","Managed with updates"),("pending","Restart pending"),("install","Available to install"),("managed","Managed"),("unmanaged","Unmanaged")):
                 if key in ("updates","pending","install") and not categories[key]:continue
                 s.append('<h2 class="section-label">'+label+'</h2>')
@@ -770,7 +780,7 @@ class Controller:
             if not batch_rows:s.append('<p class="muted">No compatible updates currently available.</p>')
             if transaction_card is None and (pending or rollback_available) and not p:
                 s.append('<div class="panel" id="shared-transaction-actions"><h2>Shared transaction actions</h2>'+transaction_actions()+'</div>')
-            if p and review_card is None and p["kind"]!="apply":render_review()
+            if p and review_card is None and p["kind"] not in ("apply","keep"):render_review()
             s.append('</div>')
             s.extend(manage)
             if other:
@@ -859,6 +869,7 @@ class Handler(BaseHTTPRequestHandler):
                     self.server.controller.copy_error=review_copy_text(exc)
                     self.server.controller.message=self.server.controller.copy_error or message
                     if action in ("preview_selected","preview_group"):self.server.controller.selection_result="refused"
+                    elif action=="preview_keep_degraded":self.server.controller.selection_result="recovery_refused"
         except (Rejected,ValueError,UnicodeError):
             return self._send(400,b"Request refused. Reload and review the current plan.","text/plain")
         self.send_response(303);self.send_header("Location","./");self.send_header("Cache-Control","no-store");self.send_header("Content-Length","0");self.end_headers()
