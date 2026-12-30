@@ -1,3 +1,6 @@
+## V1.34
+- All routine job/status output now in one persistent bottom dock with consistent running, waiting, complete and error colours. Expand details/copy errors without scrolling. No installer behavior change.
+
 ## V1.33
 - Evidence-bound recovery for exact first-time Daikin .02 files-only transaction after disconnected setup and uncertain restart; no restart or config-entry removal.
 - Shed upgrade refusal identifies active isolated Canary TEST rather than reporting misleading production OFF.

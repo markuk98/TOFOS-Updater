@@ -143,7 +143,7 @@ class TransactionLock(unittest.TestCase):
             top=page.split('class="selection-lock',1)[1].split('</div>',1)[0]
             self.assertIn("Update selection locked · DEGRADED",top)
             self.assertIn('value="preview_keep_degraded"',page.split('Component releases',1)[0])
-            self.assertIn("Job finished. Transaction remains DEGRADED",page)
+            self.assertIn('id="job-status-dock" class="job-dock dock-waiting"',page);self.assertIn("Waiting for runtime evidence",page)
             inputs=CopyFields(page).inputs
             self.assertFalse(any(x.get("type")=="checkbox" and x.get("name") in {"selected","managed"} for x in inputs))
             ctl.post({"csrf":[ctl.csrf],"action":["preview_keep_degraded"]})

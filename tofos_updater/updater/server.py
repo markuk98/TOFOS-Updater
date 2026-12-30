@@ -316,6 +316,28 @@ body{background:var(--u-page);color:var(--u-text)}.panel,.status-summary,dialog.
 .release-status{display:inline-flex;align-items:baseline;gap:.35em;font-weight:700;line-height:1.45}.status-eligible{color:var(--u-approved)}.status-blocked{color:var(--u-blocked-line)}.status-review{color:var(--u-warn)}.status-current{color:var(--u-muted)}.batch-master{font-weight:700;display:flex;align-items:center;gap:8px;min-height:44px}.batch-master input{flex-shrink:0}.batch-count{margin:4px 0}.batch-note{margin:4px 0}button:focus-visible,input:focus-visible,a:focus-visible,summary:focus-visible{outline:3px solid var(--u-link);outline-offset:2px}
 @media(max-width:900px){.release-card{padding:12px;gap:6px}.release-card .card-versions{background:var(--u-card-detail);color:var(--u-text)}}
 
+/* One bottom status dock; reserve space beneath content, including iOS safe area. */
+main{padding-bottom:calc(116px + env(safe-area-inset-bottom,0px))}
+.side{max-height:calc(100vh - 134px)}
+.job-dock{position:fixed;inset-inline:0;bottom:0;z-index:35;background:var(--u-panel);color:var(--u-text);border-top:3px solid var(--dock-accent,var(--u-border));padding:0 12px env(safe-area-inset-bottom,0px);box-shadow:0 -5px 18px #0003;min-width:0}
+.job-dock details{max-width:1460px;margin:0 auto}
+.job-dock summary{display:flex;list-style:none;align-items:center;justify-content:space-between;gap:12px;min-height:68px;padding:8px 0;color:var(--u-text)}
+.job-dock summary::-webkit-details-marker{display:none}.dock-text{display:flex;flex-direction:column;gap:3px;min-width:0}
+.dock-title{font-size:1rem;font-weight:700;color:var(--dock-accent,var(--u-muted))}.dock-subtitle{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--u-text);font-size:.9rem}
+.dock-details-label{flex-shrink:0;color:var(--u-link);font-weight:600;font-size:.9rem}
+.dock-details-label:after{content:" ▴"}.job-dock details[open] .dock-details-label{color:var(--u-muted)}.job-dock details[open] .dock-details-label:after{content:" ▾"}
+.dock-expanded{display:none;max-height:42vh;overflow:auto;overflow-wrap:anywhere;white-space:pre-wrap;border-top:1px solid var(--u-border);padding:8px 0 12px}
+.job-dock details[open] .dock-expanded{display:block}
+.dock-expanded p{margin:0 0 8px}.dock-expanded .copy-error-control{white-space:normal}
+.dock-running{--dock-accent:var(--u-warn);background:var(--u-review)}.dock-waiting{--dock-accent:var(--u-warn);background:var(--u-review)}
+.dock-error{--dock-accent:var(--u-blocked-line);background:var(--u-blocked)}.dock-success{--dock-accent:var(--u-approved);background:var(--u-eligible)}
+.dock-idle{--dock-accent:var(--u-muted);background:var(--u-panel)}
+.dock-progress{height:4px;position:relative;overflow:hidden;background:var(--u-border);border-radius:4px;margin-bottom:5px}
+.dock-progress:after{content:"";position:absolute;width:32%;height:100%;background:var(--dock-accent);animation:dock-slide 1.6s ease-in-out infinite}
+@keyframes dock-slide{0%{left:-32%}100%{left:100%}}
+@media(prefers-reduced-motion:reduce){.dock-progress:after{left:0;width:100%;animation:none}}
+@media(max-width:900px){.side{max-height:60vh}.job-dock{padding-inline:10px}.job-dock summary{min-height:64px}.dock-subtitle{font-size:.84rem}}
+
 """
 # Exact static script permitted by hash. No network/credentials/HTML injection.
 SCROLL_JS="""(()=>{const k='tofos-updater-scroll:'+location.pathname;try{const raw=sessionStorage.getItem(k);let saved={y:Number(raw)||0,open:[]};try{const obj=JSON.parse(raw);if(obj&&typeof obj==='object')saved=obj}catch(_){};const details=()=>Array.from(document.querySelectorAll('details[id]'));const open=new Set(Array.isArray(saved.open)?saved.open:[]);details().forEach(d=>{d.open=open.has(d.id)});const locate=el=>el?{id:el.id,top:el.getBoundingClientRect().top}:null;const validAnchor=a=>a&&typeof a.id==='string'&&Number.isFinite(a.top)?a:null;const validOrigin=o=>o&&Number.isFinite(o.y)?{y:o.y,anchor:validAnchor(o.anchor)}:null;let anchor=document.querySelector('meta[http-equiv=refresh]')?validAnchor(saved.anchor):null;let reviewOrigin=(document.getElementById('exact-plan-review')||document.getElementById('restart-confirmation'))?validOrigin(saved.reviewOrigin):null;let cancelOrigin=null;const refused=document.getElementById('preview-selection-refused'),refusedOrigin=refused?validOrigin(saved.reviewOrigin):null;requestAnimationFrame(()=>{const origin=refusedOrigin||saved,a=validAnchor(origin.anchor),el=a&&document.getElementById(a.id);window.scrollTo(0,el?window.scrollY+el.getBoundingClientRect().top-a.top:Number(origin.y)||0);if(refused&&refusedOrigin){try{refused.focus({preventScroll:true});const bounds=refused.getBoundingClientRect();if(Number.isFinite(window.innerHeight)&&(bounds.top<0||bounds.top>window.innerHeight-44))window.scrollTo(0,Math.max(0,window.scrollY+bounds.top-12))}catch(_){}}const recovery=document.getElementById('exact-plan-review');if(['keep','restore_accept'].includes(recovery?.dataset?.reviewKind)&&reviewOrigin){try{recovery.focus({preventScroll:true});window.scrollTo(0,Math.max(0,window.scrollY+recovery.getBoundingClientRect().top-70))}catch(_){}}});const save=()=>{if(cancelOrigin){sessionStorage.setItem(k,JSON.stringify({y:cancelOrigin.y,anchor:cancelOrigin.anchor,open:details().filter(d=>d.open).map(d=>d.id),reviewOrigin:null}));return}if(anchor)anchor=locate(document.getElementById(anchor.id));sessionStorage.setItem(k,JSON.stringify({y:window.scrollY,open:details().filter(d=>d.open).map(d=>d.id),anchor,reviewOrigin}))};document.addEventListener('submit',e=>{const form=e.target,submitter=e.submitter||(form&&typeof form.querySelector==='function'?form.querySelector('button[name=action]'):null),action=submitter?.name==='action'?submitter.value:'';const card=form&&form.closest('.card[id]');anchor=locate(card);if(action==='cancel'&&reviewOrigin){cancelOrigin=reviewOrigin;reviewOrigin=null;save();return}if(action.startsWith('preview_')){const batch=form&&form.closest('#batch-controls');reviewOrigin={y:window.scrollY,anchor:anchor||locate(batch)}}else reviewOrigin=null;save()});window.addEventListener('pagehide',save);}catch(_){}})();"""
@@ -332,10 +354,49 @@ COPY_JS="""(()=>{document.querySelectorAll('.copy-error-control').forEach(box=>{
 COPY_HASH=base64.b64encode(hashlib.sha256(COPY_JS.encode()).digest()).decode()
 FILE_COPY_JS=COPY_JS.replace("copy-error","copy-file").replace("Copied error.","Copied file comparison.")
 FILE_COPY_HASH=base64.b64encode(hashlib.sha256(FILE_COPY_JS.encode()).digest()).decode()
+def dock_status(message,job_label,running,preview,j,scheduled,copy_error,selection_result,job_failed=False):
+    """One presentation policy for every routine status. No transaction decisions."""
+    j=j or {};phase=j.get("phase")
+    if running:
+        label=job_label or "Working"
+        if label in ("Install selected releases","Restart HA","Rollback","Recover previous transaction","Automatic verification") and phase in ("PREPARING","PREPARED","SWAPPING","CHECKING","RESTART_REQUESTED","RESTART_ACCEPTED","RESTART_AMBIGUOUS","ROLLBACK_REQUIRED","ROLLING_BACK","RESTORED","ROLLBACK_RESTART_REQUESTED","ROLLBACK_RESTART_ACCEPTED"):
+            label+=" · "+phase.replace("_"," ").title()
+        return "running","Running",label,"The independent App continues if you leave this page."
+    if copy_error or job_failed or selection_result in ("refused","recovery_refused") or message.startswith(("Safety block:","Operation failed")):
+        return "error","Action needed",message.splitlines()[0] if message else "Check the details",message
+    if preview:return "waiting","Review ready",job_label or "Review the exact plan",message
+    if scheduled:return "waiting","Verifying","Waiting for runtime evidence",j.get("detail") or message
+    if phase in ("DEGRADED","MANUAL_RECOVERY"):
+        return "error","Recovery required",j.get("detail") or "Review installed version",message
+    if phase=="RESTART_PENDING":return "waiting","Restart pending","Review or cancel the pending update",j.get("detail") or message
+    if phase=="COMPLETED" and j.get("functional_acceptance_pending"):
+        return "waiting","Functional review","Files verified; functional acceptance pending",j.get("detail") or message
+    if phase=="ABORTED" and message in ("Completed","ABORTED"):
+        return "error","Update stopped",job_label or "See transaction",j.get("detail") or message
+    if phase=="ROLLED_BACK" and message in ("Completed","ROLLED_BACK"):
+        return "waiting","Rolled back",job_label or "Original files restored",j.get("detail") or message
+    if selection_result=="cancelled":return "idle","Cancelled","No files changed",message
+    if job_label or message.startswith(("Management selection saved","Release files verified")) or phase=="COMPLETED":
+        return "success","Complete",job_label or "Update complete",message
+    return "idle","Ready","Sync catalogue",message
+
+def dock_html(status,copy_error,j):
+    tone,title,subtitle,message=status
+    detail=j.get("detail") if isinstance(j,dict) else None
+    copy=copy_error or transaction_copy_text(j)
+    return ('<aside id="job-status-dock" class="job-dock dock-'+esc(tone)+'" aria-label="Updater job status">'
+            '<details id="job-status-details"><summary><span class="dock-text" role="status" aria-live="polite">'
+            '<strong class="dock-title">'+esc(title)+'</strong><span class="dock-subtitle">'+esc(subtitle)+'</span></span>'
+            '<span class="dock-details-label">Details</span></summary>'
+            +'<div class="dock-expanded"><p>'+esc(message)+'</p>'
+            +('<p class="muted">'+esc(detail)+'</p>' if detail and detail!=message else '')
+            +copy_error_html(copy)+'<p class="muted">Full transaction history is in Status and output.</p></div></details>'
+            +('<div class="dock-progress" aria-label="Job in progress"></div>' if tone=="running" else '')+'</aside>')
+
 class Controller:
     def __init__(self,engine):
         self.engine=engine;self.csrf=secrets.token_urlsafe(32);self.guard=threading.RLock()
-        self.running=False;self.message="Sync to read your private release catalogue.";self.copy_error=None;self.selection_result="";self.selection_epoch=secrets.token_hex(16)
+        self.running=False;self.job_label=None;self.job_failed=False;self.message="Sync to read your private release catalogue.";self.copy_error=None;self.selection_result="";self.selection_epoch=secrets.token_hex(16)
         self.preview=None;self.preview_token=None;self.preview_at=0;self.verified={}
         self.view={"catalogue":None,"core_version":None,"core_health":"UNKNOWN","apply_enabled":engine.enable_apply,"releases":[],"journal":None}
     def _refresh(self):
@@ -343,11 +404,11 @@ class Controller:
             self.engine.refresh_inventory()
         self.view=self.engine.view()
     def _invalidate(self):
-        self.preview=None;self.preview_token=None;self.copy_error=None;self.selection_result=""
-    def background(self,fn):
+        self.preview=None;self.preview_token=None;self.copy_error=None;self.selection_result="";self.job_failed=False
+    def background(self,fn,label="Working"):
         with self.guard:
             require(not self.running,"JOB_BUSY")
-            self.running=True;self._invalidate();self.selection_epoch=secrets.token_hex(16)
+            self.running=True;self._invalidate();self.job_label=label;self.job_failed=False;self.selection_epoch=secrets.token_hex(16)
         def job():
             try:
                 result=fn()
@@ -359,9 +420,9 @@ class Controller:
                     self._refresh()
             except Rejected as e:
                 with self.guard:
-                    self.copy_error=review_copy_text(e);self.message=self.copy_error or explain_rejection(e)
+                    self.copy_error=review_copy_text(e);self.message=self.copy_error or explain_rejection(e);self.job_failed=True
             except Exception:
-                with self.guard:self.message="Operation failed; inspect persistent transaction status. No automatic retry."
+                with self.guard:self.message="Operation failed; inspect persistent transaction status. No automatic retry.";self.job_failed=True
             finally:
                 with self.guard:
                     self.running=False
@@ -374,7 +435,7 @@ class Controller:
             if self.running or self.preview is not None:return False
             try:
                 if not self.engine.automatic_verification_due():return False
-                self.background(self.engine.automatic_recheck)
+                self.background(self.engine.automatic_recheck,"Automatic verification")
                 return True
             except (Rejected,OSError):return False
     def automatic_recheck_loop(self):
@@ -406,31 +467,32 @@ class Controller:
                     j=v.get("journal")
                     if j and j.get("phase")=="RESTART_PENDING":return self.engine.pending_status()
                     return v
-                self.background(sync_pending);return
+                self.background(sync_pending,"Sync catalogue");return
             if action=="manage":
                 digest=params.get("catalogue_digest",[]); selection=params.get("selection_digest",[])
                 require(len(digest)==1 and len(selection)==1,"STALE_CATALOGUE_SELECTION")
                 self.engine.set_managed_domains(params.get("managed",[]),digest[0],selection[0])
                 self._invalidate();self.selection_epoch=secrets.token_hex(16);self.view=self.engine.view()
-                self.message="Management selection saved. No components installed, and no Core restart."
+                self.job_label="Save managed components";self.job_failed=False;self.message="Management selection saved. No components installed, and no Core restart."
                 return
             if action=="download":
                 ids=params.get("id",[])
                 require(len(ids)==1,"ONE_DOWNLOAD_AT_A_TIME")
-                self.background(lambda:self.engine.download_only(ids[0]));return
+                self.background(lambda:self.engine.download_only(ids[0]),"Verify release files");return
             if action=="preview_recovery":
                 self._invalidate()
-                self.preview=self.engine.recovery_preview()
+                self.job_label="Review recovery";self.preview=self.engine.recovery_preview()
                 self.preview_token=secrets.token_urlsafe(32);self.preview_at=time.monotonic();self.message="Evidence verified. Review and accept the exact installed version without restarting.";return
             if action=="preview_keep_degraded":
                 self._invalidate()
-                self.preview={"kind":"keep",**self.engine.degraded_preview()}
+                self.job_label="Review installed version";self.preview={"kind":"keep",**self.engine.degraded_preview()}
                 self.preview_token=secrets.token_urlsafe(32);self.preview_at=time.monotonic();self.message="Review installed version and functional status before keeping files.";return
             if action=="check_pending":
-                self.background(self.engine.pending_status);return
+                self.background(self.engine.pending_status,"Check pending update");return
             if action in ("preview_pending_restart","preview_pending_cancel"):
                 self._invalidate()
                 pending_action="restart" if action=="preview_pending_restart" else "cancel"
+                self.job_label="Review restart" if pending_action=="restart" else "Review cancellation"
                 self.preview={"kind":"pending",**self.engine.pending_preview(pending_action)}
                 self.preview_token=secrets.token_urlsafe(32);self.preview_at=time.monotonic();self.message="Review the exact pending action before confirming.";return
             if action in ("preview_all","preview_selected","preview_group","preview_rollback"):
@@ -438,6 +500,7 @@ class Controller:
                 choice=params.get("auto_restart",[])
                 require(choice in ([],["yes"]),"RESTART_POLICY_INVALID")
                 auto_restart=choice==["yes"]
+                self.job_label="Review rollback" if action=="preview_rollback" else "Review selected releases"
                 if action=="preview_rollback":
                     preview=self.engine.rollback_preview()
                     self.preview={"kind":"rollback",**preview}
@@ -483,14 +546,14 @@ class Controller:
                 else:
                     require("auto_restart" not in params,"RESTART_POLICY_INVALID")
                 self._invalidate()
-                if p["kind"]=="keep":self.background(lambda:self.engine.keep_degraded(p["plan_hash"]))
-                elif p["kind"]=="restore_accept":self.background(lambda:self.engine.accept_restored_originals(p["plan_hash"]))
-                elif p["kind"]=="rollback":self.background(lambda:self.engine.rollback(p["plan_hash"]))
-                elif p["kind"]=="pending":self.background(lambda:self.engine.pending_action(p["plan_hash"],p["action"]))
-                else:self.background(lambda:self.engine.apply(p["plan_hash"],p["ids"],auto_restart=p["auto_restart"]))
+                if p["kind"]=="keep":self.background(lambda:self.engine.keep_degraded(p["plan_hash"]),"Accept verified installation")
+                elif p["kind"]=="restore_accept":self.background(lambda:self.engine.accept_restored_originals(p["plan_hash"]),"Accept restored originals")
+                elif p["kind"]=="rollback":self.background(lambda:self.engine.rollback(p["plan_hash"]),"Rollback")
+                elif p["kind"]=="pending":self.background(lambda:self.engine.pending_action(p["plan_hash"],p["action"]),"Restart HA" if p["action"]=="restart" else "Cancel pending update")
+                else:self.background(lambda:self.engine.apply(p["plan_hash"],p["ids"],auto_restart=p["auto_restart"]),"Install selected releases")
                 return
             if action=="cancel":
-                self._invalidate();self.selection_result="cancelled";self.message="Preview cancelled. No files were changed.";return
+                self._invalidate();self.job_failed=False;self.selection_result="cancelled";self.job_label=None;self.message="Preview cancelled. No files were changed.";return
             raise Rejected("ACTION_INVALID")
     def render(self):
         with self.guard:
@@ -518,10 +581,9 @@ class Controller:
             s=['<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>TOFOS Updater</title><style>',CSS,'</style>']
             if self.running:s.append('<meta http-equiv="refresh" content="4">')
             elif scheduled:s.append('<meta http-equiv="refresh" content="15">')
-            s.append('</head><body><main><h1>TOFOS Updater · V1.33</h1><p class="muted">Private, version-pinned custom components</p><div class="layout"><section class="inventory">')
-            s.append('<div class="panel"><b>Core:</b> '+esc(v.get("core_version") or "Not checked")+' · '+esc(v.get("core_health"))+'<br><b>Mode:</b> '+('Writes enabled; approved releases only' if v.get("apply_enabled") else '<span class="warn">Read-only / file verification</span>')+'<p class="message" role="status" aria-live="polite">'+esc(display_message)+'</p>'+copy_error_html(self.copy_error))
-            if self.running:s.append('<p class="warn">A job is running. You can leave this page. The independent App continues.</p>')
-            else:
+            s.append('</head><body><main><h1>TOFOS Updater · V1.34</h1><p class="muted">Private, version-pinned custom components</p><div class="layout"><section class="inventory">')
+            s.append('<div class="panel"><b>Core:</b> '+esc(v.get("core_version") or "Not checked")+' · <span class="'+('good' if v.get("core_health")=="RUNNING" else "warn")+'">'+esc(v.get("core_health"))+'</span><br><b>Mode:</b> '+('Writes enabled; approved releases only' if v.get("apply_enabled") else '<span class="warn">Read-only / file verification</span>'))
+            if not self.running:
                 s.append(form("sync","Sync catalogue"))
             if not clear_for_update:
                 guidance={
@@ -839,12 +901,7 @@ class Controller:
                 s.append('</ul></details></div>')
             s.append('</section><aside class="side" aria-label="Transaction status and output">')
             phase=(j or {}).get("phase")
-            short_status="Job running" if self.running else {"RESTART_PENDING":"Restart pending","MANUAL_RECOVERY":"Recovery required","DEGRADED":"Recovery required","COMPLETED":"Update complete","ROLLED_BACK":"Rolled back","ABORTED":"Update stopped"}.get(phase,"No transaction" if not phase else phase.replace("_"," ").title())
-            if scheduled and not self.running:short_status="Waiting for verification"
-            if phase=="COMPLETED" and any(x.get("unconfigured_install") for x in (j or {}).get("versions",[])):short_status="Files installed · setup separate"
-            if phase=="COMPLETED" and j.get("functional_acceptance_pending"):short_status="Files kept · functional issue remains"
-            status_class="warn" if (j or {}).get("functional_acceptance_pending") or phase in ("RESTART_PENDING","MANUAL_RECOVERY","DEGRADED") else "good" if phase=="COMPLETED" else "muted"
-            s.append('<details class="status-drawer" open><summary class="status-summary">Status and output · <span class="'+status_class+'">'+esc(short_status)+'</span></summary>')
+            s.append('<details class="status-drawer" open><summary class="status-summary">Status and output · Journal</summary>')
             s.append('<div class="panel"><h2>Last transaction / recovery</h2>')
             if j:
                 if j.get("trial")=="CANARY" and j.get("phase") not in ("ROLLED_BACK","ABORTED"):s.append('<p class="warn">Legacy trial requires V1.06 recovery before normal updates.</p>')
@@ -857,7 +914,7 @@ class Controller:
                 if j.get("phase")=="MANUAL_RECOVERY":s.append('<p class="warn">Stop. Backups and journal retained. Follow the out-of-band recovery guide; no restart loop.</p>')
             else:s.append('<p>No transaction yet.</p>')
             s.append('</div>')
-            s.append('<div class="panel status-output"><h2>Live output</h2><p class="message" role="status" aria-live="polite">'+esc(display_message)+'</p>'+copy_error_html(self.copy_error))
+            s.append('<div class="panel status-output"><h2>Transaction output</h2>')
             if file_reports:
                 s.append('<details id="inventory-file-log"><summary>Local file comparison log ('+esc(len(file_reports))+' components)</summary>')
                 for fr in file_reports.values():s.append(file_report_html(fr))
@@ -868,7 +925,7 @@ class Controller:
                     s.append('<div class="event"><b>'+esc(event.get("phase"))+'</b><small>'+esc(event.get("utc"))+'</small>'+esc(event.get("detail"))+'</div>')
                 s.append('</div><details id="full-journal"><summary>Full transaction journal</summary><pre>'+rowtext(j)+'</pre></details>')
             else:s.append('<p class="muted">Waiting for a transaction.</p>')
-            s.append('</div></details></aside></div><p class="muted">Staging build. Sync does not modify HA. Runtime checks are not functional acceptance.</p></main><script>'+RESPONSIVE_JS+'</script><script>'+SCROLL_JS+'</script><script>'+CONFIRM_JS+'</script><script>'+SELECTION_JS+'</script><script>'+BATCH_JS+'</script><script>'+COPY_JS+'</script><script>'+FILE_COPY_JS+'</script></body></html>')
+            s.append('</div></details></aside></div><p class="muted">Staging build. Sync does not modify HA. Runtime checks are not functional acceptance.</p></main>'+dock_html(dock_status(display_message,self.job_label,self.running,self.preview,j,scheduled,self.copy_error,self.selection_result,self.job_failed),self.copy_error,j)+'<script>'+RESPONSIVE_JS+'</script><script>'+SCROLL_JS+'</script><script>'+CONFIRM_JS+'</script><script>'+SELECTION_JS+'</script><script>'+BATCH_JS+'</script><script>'+COPY_JS+'</script><script>'+FILE_COPY_JS+'</script></body></html>')
             return "".join(s).encode()
 
 class Handler(BaseHTTPRequestHandler):
@@ -943,7 +1000,7 @@ def main():
     # Durable pending recovery is independent of the browser and Core itself.
     pending=engine.public_journal()
     if pending and pending.get("phase") not in ("COMPLETED","ABORTED","ROLLED_BACK","DEGRADED","MANUAL_RECOVERY"):
-        controller.background(engine.recover)
+        controller.background(engine.recover,"Recover previous transaction")
     threading.Thread(target=controller.automatic_recheck_loop,daemon=True).start()
     Server(("0.0.0.0",8099),controller).serve_forever()
 if __name__=="__main__":main()

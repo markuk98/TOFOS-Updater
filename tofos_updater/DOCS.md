@@ -42,3 +42,6 @@ Core is given at least ten minutes to start (up to the configured 900 seconds). 
 
 ### Verified post-setup recovery (V1.33)
 For the exact Daikin commissioning release only, Review & unlock can retain a disconnected read-only entry that was added before files-only transaction verification resolved. Exact source and file identity, current approval/dependencies, original absence, fresh linked runtime, one entry with polling disabled and full successful configuration check are required. No forced acceptance, restart, device command or removal. Other unverified files-only installations remain locked for separate review.
+
+### Bottom status bar (V1.34)
+All routine jobs report here, regardless of page scroll. Amber means running or waiting, green means complete, red means action is required, neutral means ready/cancelled. Open Details to see the full result and copy the exact error. The transaction selection lock and the journal remain available separately. The progress indicator is indeterminate, not a fabricated percentage.
