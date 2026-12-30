@@ -651,7 +651,7 @@ class Engine:
                 state,config=self.supervisor.health();base=self.entries[baseline_id(rd)]
                 self._require_runtime(base,config,state,"PENDING_DEPENDENCY_RUNTIME_NOT_VERIFIED",registration_only=True)
                 if base.get("runtime_entity") or base.get("runtime_probe_kind"):self._require_runtime(base,config,state,"PENDING_DEPENDENCY_RUNTIME_NOT_VERIFIED")
-            require(isinstance(e,dict) and not e.get("not_allowed") and release_identity(e)==o["target_identity"] and e["source_commit"]==v["source_commit"] and e.get("source_repo",REPO)==v.get("source_repository",REPO),"PENDING_RELEASE_CHANGED")
+            require(isinstance(e,dict) and not e.get("not_allowed") and not e.get("runtime_probe_unsupported") and release_identity(e)==o["target_identity"] and e["source_commit"]==v["source_commit"] and e.get("source_repo",REPO)==v.get("source_repository",REPO),"PENDING_RELEASE_CHANGED")
             if j.get("trial")=="CANARY":
                 check_canary_entry(e,CANARY_TARGET)
                 check_canary_entry(self.entries.get(CANARY_BASE),CANARY_BASE)
@@ -873,6 +873,69 @@ class Engine:
                 detail="Exact installed files and distinct fresh target runtimes verified; original restart acknowledgement remains uncertain; operator kept files; no additional restart"
             self._write(j,"COMPLETED",detail)
             return self.public_journal()
+
+    def restored_original_preview(self):
+        """Journal-only resolution after independent proof originals are restored."""
+        j=self.read()
+        require(self.enable_apply,"APPLY_DISABLED")
+        require(j and j.get("phase") in ("DEGRADED","MANUAL_RECOVERY") and j.get("trial")!="CANARY" and bool(j["owners"]),"NO_RESTORED_ORIGINAL_REVIEW")
+        require(all(not o.get("first_install") and not o.get("unconfigured_install") and not o.get("original_absent") and isinstance(o.get("original_probe"),dict) and isinstance(o.get("target_probe"),dict) and o["original_probe"].get("runtime_version") and o["target_probe"].get("runtime_version") and version(o["original_probe"]["runtime_version"])!=version(o["target_probe"]["runtime_version"]) for o in j["owners"]),"ORIGINAL_REVIEW_UNSUPPORTED")
+        try:self.sync()
+        except (Rejected,OSError):raise Rejected("PENDING_DEPENDENCY_CATALOGUE_UNAVAILABLE") from None
+        state,cfg=self.supervisor.health()
+        require(state=="RUNNING" and self.supervisor.migration() is False and cfg.get("version")==j["core"],"CORE_NOT_READY_OR_MIGRATION")
+        ids=[];probes={};files={}
+        for o in j["owners"]:
+            d=o["domain"];original=o["original"]
+            require(scan_tree(self.trans/j["id"]/"backup"/d)==original,"BACKUP_CORRUPT:"+d)
+            tree=scan_tree(self.live/d)
+            require(tree is not None and {k:v for k,v in tree.items() if not is_cache(k)}=={k:v for k,v in original.items() if not is_cache(k)},"ORIGINAL_FILES_NOT_RESTORED:"+d)
+            row=self.installed.get(d,{})
+            ident=row.get("match_id")
+            require(row.get("state")=="MATCHED" and ident in self.entries and release_identity(self.entries[ident])==code_identity(original),"ORIGINAL_BASELINE_UNPROVEN:"+d)
+            require(runtime_probe_available(self.entries[ident]),"UPDATER_UPDATE_REQUIRED:"+d)
+            result=self.supervisor.runtime_probe(o["original_probe"],cfg)
+            require(result=="LOADED_VERSION_VERIFIED","INSTALLED_RUNTIME_NOT_VERIFIED:"+d+":"+result)
+            target=self.supervisor.runtime_probe(o["target_probe"],cfg)
+            require(target=="VERSION_MISMATCH","TARGET_RUNTIME_NOT_RULED_OUT:"+d+":"+target)
+            ids.append(ident);probes[d]=result;files[d]=fingerprint({k:v for k,v in tree.items() if not is_cache(k)})
+        graph=self._dependency_review(ids,self.installed)
+        # Every registered dependency must remain loaded and have a supported
+        # qualified runtime when its catalogue requires one.
+        for domain in graph["external"]:
+            base=self.entries[baseline_id(self.installed[domain])]
+            self._require_runtime(base,cfg,state,"DEPENDENCY_RUNTIME_NOT_VERIFIED",registration_only=True)
+            if base.get("runtime_entity") or base.get("runtime_probe_kind"):self._require_runtime(base,cfg,state,"DEPENDENCY_RUNTIME_NOT_VERIFIED")
+        plan={"id":j["id"],"core":j["core"],"versions":j["versions"],"probes":probes,
+              "activation_evidence":"ORIGINAL_FILES_AND_RUNTIME_VERIFIED","action":"Accept verified restored originals; no restart or file changes",
+              "files":files,"catalogue":self.catalogue,"dependency_review":graph}
+        return dict(plan,plan_hash=hash_bytes(canonical(plan)))
+
+    def accept_restored_originals(self,plan_hash):
+        with self.lock():
+            p=self.restored_original_preview()
+            require(p["plan_hash"]==plan_hash,"STALE_ORIGINAL_REVIEW")
+            require(self.supervisor.check()=="PASS","CONFIGURATION_NOT_VERIFIED")
+            p=self.restored_original_preview()
+            require(p["plan_hash"]==plan_hash,"STALE_ORIGINAL_REVIEW")
+            j=self.read()
+            j["rollback_probes"]=p["probes"]
+            j["activation_evidence"]=p["activation_evidence"]
+            j["functional_acceptance_pending"]={}
+            self._write(j,"ROLLED_BACK","Exact original files and running versions verified; operator accepted restored originals; no additional restart")
+            return self.public_journal()
+
+    def recovery_preview(self):
+        """Find the safe evidence-supported resolution; never clear blindly."""
+        j=self.read()
+        require(j and j.get("phase") in ("DEGRADED","MANUAL_RECOVERY"),"NO_RECOVERY_REVIEW")
+        if j["phase"]=="DEGRADED":
+            try:return {"kind":"keep",**self.degraded_preview()}
+            except Rejected as target:
+                try:return {"kind":"restore_accept",**self.restored_original_preview()}
+                except Rejected as original:
+                    raise Rejected("RECOVERY_NOT_VERIFIED", "Safety block: recovery cannot be accepted yet. Target check: "+str(target)+". Original check: "+str(original)+". No file changes or restart; copy this error and review the journal.") from None
+        return {"kind":"restore_accept",**self.restored_original_preview()}
 
     def rollback_preview(self):
         j=self.read()

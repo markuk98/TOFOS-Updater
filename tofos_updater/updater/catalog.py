@@ -112,7 +112,22 @@ def runtime_probe_kind(e):
     else:raise Rejected("RUNTIME_PROBE_KIND_INVALID")
     return kind
 
+def unsupported_runtime_probe(e):
+    # Only well-formed unknown/future contracts may be displayed without
+    # support. Malformed known contracts still fail closed at catalogue scope.
+    kind=e.get("runtime_probe_kind")
+    if not isinstance(kind,str) or not re.fullmatch(r"[a-z][a-z0-9_]{0,69}",kind):return False
+    v=e.get("runtime_version")
+    if not isinstance(v,str) or not isinstance(e.get("read_only_probe"),str):return False
+    if kind=="shed_beta_diagnostics":
+        return (version(v)>(4,0,5) and e.get("manifest_version")==v
+                and e.get("domain")=="tofos_load_shedding" and e.get("runtime_entity") is None
+                and e.get("runtime_states",[])==[] and e["read_only_probe"]=="tofos_load_shedding.diagnostics")
+    if kind in ("solar_forecast_v40001","settled_check_v40001"):return False
+    return True
+
 def runtime_probe_available(e):
+    if e.get("runtime_probe_unsupported") is True:return False
     return bool(runtime_probe_kind(e) or (e.get("runtime_entity") and e.get("runtime_version") and e.get("runtime_states")))
 
 def validate_catalog(raw, allowed, repository=REPO,restrict_tofos_roots=None):
@@ -121,7 +136,7 @@ def validate_catalog(raw, allowed, repository=REPO,restrict_tofos_roots=None):
     require(isinstance(entries,list) and len(entries)<=200,"RELEASE_COUNT_INVALID")
     by_id={}
     for e in entries:
-        require(isinstance(e,dict) and not any(k in e for k in ("source_repo","source_install_trusted","not_allowed")),"RELEASE_INVALID")
+        require(isinstance(e,dict) and not any(k in e for k in ("source_repo","source_install_trusted","not_allowed","runtime_probe_unsupported")),"RELEASE_INVALID")
         d=valid_domain(e.get("domain")); v=e.get("manifest_version"); version(v)
         ident=e.get("id"); require(ident==d+"@"+v and ident not in by_id,"RELEASE_ID_INVALID")
         require(e.get("status") in STATUS,"RELEASE_STATUS_INVALID")
@@ -158,7 +173,11 @@ def validate_catalog(raw, allowed, repository=REPO,restrict_tofos_roots=None):
         if e.get("runtime_version") is not None: version(e["runtime_version"])
         states=e.get("runtime_states",[])
         require(isinstance(states,list) and len(states)<=20 and all(isinstance(x,str) and 0<len(x)<=100 and x not in ("unknown","unavailable") for x in states),"RUNTIME_STATES_INVALID")
-        runtime_probe_kind(e)
+        unsupported=False
+        try:runtime_probe_kind(e)
+        except Rejected as exc:
+            if str(exc)!="RUNTIME_PROBE_KIND_INVALID" or not unsupported_runtime_probe(e):raise
+            unsupported=True
         qualification=e.get("first_install")
         if qualification is not None:
             require(isinstance(qualification,dict) and set(qualification)=={"core","post_install","require_no_config_entry"},"FIRST_INSTALL_INVALID")
@@ -179,8 +198,10 @@ def validate_catalog(raw, allowed, repository=REPO,restrict_tofos_roots=None):
         for k in ("name","release_label","notes","install_doc","install_group"):
             require(isinstance(e.get(k,""),str) and len(e.get(k,""))<=4000,"TEXT_INVALID")
         require(type(e.get("install_order",0)) is int and 0<=e.get("install_order",0)<=1000,"INSTALL_ORDER_INVALID")
-        if d in allowed: by_id[ident]=dict(e,files=files,supersedes=supersedes)
-        else: by_id[ident]=dict(e,files=files,supersedes=supersedes,not_allowed=True)
+        record=dict(e,files=files,supersedes=supersedes)
+        if unsupported:record["runtime_probe_unsupported"]=True
+        if d not in allowed:record["not_allowed"]=True
+        by_id[ident]=record
     return by_id
 
 def regular_dir(path):
@@ -349,7 +370,8 @@ def eligible(e,installed,core):
     if (not first and not e.get("automatic_update_all_eligible")) or not e.get("rollback_approved"): reasons.append("NOT_ROLLBACK_APPROVED")
     if not e.get("restart_required"): reasons.append("UNSUPPORTED_NO_RESTART_RELEASE")
     if (core!=first["core"] if first else core not in e["ha_compatibility"]["verified_versions"]): reasons.append("HA_VERSION_NOT_VERIFIED")
-    if not inactive and not runtime_probe_available(e): reasons.append("RUNTIME_VERSION_AND_HEALTH_PROBE_REQUIRED")
+    if e.get("runtime_probe_unsupported") is True:reasons.append("UPDATER_UPDATE_REQUIRED")
+    elif not inactive and not runtime_probe_available(e): reasons.append("RUNTIME_VERSION_AND_HEALTH_PROBE_REQUIRED")
     previous=baseline_id(installed)
     if installed.get("state")=="ABSENT" and inactive and inactive["allow_absent"]:pass
     elif previous is None: reasons.append("LOCAL_DRIFT_OR_UNKNOWN")

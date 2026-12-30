@@ -1,3 +1,7 @@
+# V1.31 — staged
+
+Quarantine well-formed future runtime probe releases instead of blocking Sync. Review and unlock evidence-backed target or already restored originals, with no blind reset or extra Core restart.
+
 # V1.30 — staged
 
 Exact Shed beta 4.0.5 read-only proof, retaining earlier versions and all recovery safeguards.
