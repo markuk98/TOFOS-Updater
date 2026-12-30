@@ -6,6 +6,9 @@ from pathlib import Path
 from catalog import *
 from canary import *
 
+AUTO_RECHECK_LIMIT=20
+AUTO_RECHECK_INTERVAL=30
+AUTO_RECHECK_TIMEOUT_DETAIL="Core readiness or restart result unknown; stop rather than retry"
 TERMINAL={"COMPLETED","ABORTED","ROLLED_BACK","DEGRADED","MANUAL_RECOVERY"}
 def utc():return datetime.now(timezone.utc).isoformat()
 
@@ -147,7 +150,7 @@ class Engine:
         try:j=self.read()
         except Exception:return {"phase":"MANUAL_RECOVERY","detail":"JOURNAL_INVALID"}
         if j is None:return None
-        return {k:j.get(k) for k in ("id","phase","detail","updated","events","versions","rollback_probes","trial","auto_restart","pending_since","restarts","functional_acceptance_pending","activation_evidence")}
+        return {k:j.get(k) for k in ("id","phase","detail","updated","events","versions","rollback_probes","trial","auto_restart","pending_since","restarts","functional_acceptance_pending","activation_evidence","automatic_verification")}
     def _write(self,j,phase,detail):
         j["phase"]=phase;j["detail"]=detail;j["updated"]=utc()
         j.setdefault("events",[]).append({"utc":j["updated"],"phase":phase,"detail":detail})
@@ -157,8 +160,8 @@ class Engine:
         self.hook(phase,j)
     def _check_clear(self):
         j=self.read()
-        # A degraded or manual-recovery transaction must be deliberately resolved
-        # outside the app, never overwritten by another plan.
+        # An unresolved transaction needs verified recovery evidence or explicit
+        # review; never overwrite it with another plan.
         require(j is None or j["phase"] in {"COMPLETED","ABORTED","ROLLED_BACK"},"PREVIOUS_TRANSACTION_REQUIRES_REVIEW")
         require(j is None or j.get("trial")!="CANARY" or self.enable_canary_test or j["phase"] in {"ABORTED","ROLLED_BACK"},"LEGACY_TRIAL_REQUIRES_V106_RECOVERY")
     def _check_first_install(self,owners):
@@ -806,15 +809,22 @@ class Engine:
                 else:self._write(j,"MANUAL_RECOVERY","Ambiguous restart/rollback state; no repeat")
             except (Rejected,OSError):self._write(j,"MANUAL_RECOVERY","Interrupted transaction requires manual inspection")
             return self.public_journal()
-    def degraded_preview(self):
+    def degraded_preview(self,automatic=False):
         """Verify installed files and post-restart identity, separately from functional health."""
         j=self.read()
         require(self.enable_apply,"APPLY_DISABLED")
-        require(j and j["phase"]=="DEGRADED" and j.get("trial")!="CANARY","NO_DEGRADED_REVIEW")
+        require(j and (j["phase"]=="DEGRADED" or automatic and j["phase"]=="MANUAL_RECOVERY" and j.get("detail")==AUTO_RECHECK_TIMEOUT_DETAIL) and j.get("trial")!="CANARY","NO_DEGRADED_REVIEW")
         phases=[e.get("phase") for e in j.get("events",[])]
         require(j.get("restarts")==1 and isinstance(j.get("restart_requested_at"),str)
                 and not any(p in ("ROLLBACK_REQUIRED","ROLLING_BACK","RESTORED","ROLLBACK_RESTART_REQUESTED","ROLLBACK_RESTART_ACCEPTED","ROLLED_BACK") for p in phases),"RESTART_NOT_VERIFIED")
         accepted="RESTART_ACCEPTED" in phases and "RESTART_AMBIGUOUS" not in phases
+        if automatic:
+            require(phases.count("RESTART_REQUESTED")==1 and phases.count("RESTART_ACCEPTED")<=1 and bool(j["owners"]),"RESTART_NOT_VERIFIED")
+            try:
+                config_at=datetime.fromisoformat(j["config_verified_at"])
+                requested=datetime.fromisoformat(j["restart_requested_at"])
+                require(config_at.tzinfo is not None and requested.tzinfo is not None and config_at<=requested<=datetime.now(timezone.utc),"RESTART_NOT_VERIFIED")
+            except (KeyError,TypeError,ValueError):raise Rejected("RESTART_NOT_VERIFIED") from None
         if not accepted:
             # A lost acknowledgement does not prove that Core failed to load the
             # target. Resolve only through positive and distinct runtime evidence,
@@ -832,7 +842,7 @@ class Engine:
                         and config_at<=requested<=datetime.now(timezone.utc),"RESTART_NOT_VERIFIED")
             except (KeyError,TypeError,ValueError):
                 raise Rejected("RESTART_NOT_VERIFIED") from None
-            self._pending_release_gate(j)
+            if not automatic:self._pending_release_gate(j)
         self._pending_files(j)
         state,cfg=self.supervisor.health()
         require(state=="RUNNING" and self.supervisor.migration() is False and cfg.get("version")==j["core"],"CORE_NOT_READY_OR_MIGRATION")
@@ -842,7 +852,8 @@ class Engine:
             if o.get("unconfigured_install"):
                 result=self._probe_owner(o,cfg,True,j["restart_requested_at"])
             else:
-                result=self.supervisor.runtime_probe(o["target_probe"],cfg,j["restart_requested_at"],review_not_ready=accepted)
+                result=self.supervisor.runtime_probe(o["target_probe"],cfg,j["restart_requested_at"]) if automatic else self.supervisor.runtime_probe(o["target_probe"],cfg,j["restart_requested_at"],review_not_ready=accepted)
+            if automatic:require(result in ("LOADED_VERSION_VERIFIED","UNCONFIGURED_FILES_VERIFIED"),"INSTALLED_RUNTIME_NOT_VERIFIED:"+d+":"+result)
             if not accepted:
                 require(result=="LOADED_VERSION_VERIFIED","INSTALLED_RUNTIME_NOT_VERIFIED:"+d+":"+result)
                 original=self.supervisor.runtime_probe(o["original_probe"],cfg)
@@ -850,11 +861,61 @@ class Engine:
             else:
                 require(result in ("LOADED_VERSION_VERIFIED","UNCONFIGURED_FILES_VERIFIED") or result.startswith("LOADED_VERSION_NOT_READY:"),"INSTALLED_RUNTIME_NOT_VERIFIED:"+d+":"+result)
             probes[d]=result
+        if automatic:
+            self._pending_release_gate(j)
+            # The catalogue refresh must not obscure file or runtime drift.
+            self._pending_files(j)
         plan={"id":j["id"],"core":j["core"],"versions":j["versions"],"probes":probes,
               "activation_evidence":"RESTART_ACCEPTED" if accepted else "TARGET_RUNTIME_VERIFIED_RESTART_ACK_UNCERTAIN",
               "action":"Keep installed files; no restart; functional issues remain separate",
               "files":{o["domain"]:o["target_identity"] for o in j["owners"]}}
         return dict(plan,plan_hash=hash_bytes(canonical(plan)))
+
+    def automatic_verification_due(self,j=None):
+        """Only bounded, ordinary post-activation verification; never another restart."""
+        j=self.read() if j is None else j
+        if not (self.enable_apply and j and j.get("trial")!="CANARY" and j.get("restarts")==1 and (j.get("phase")=="DEGRADED" or j.get("phase")=="MANUAL_RECOVERY" and j.get("detail")==AUTO_RECHECK_TIMEOUT_DETAIL)):
+            return False
+        rec=j.get("automatic_verification") or {}
+        if not isinstance(rec,dict) or rec.get("status") in ("BLOCKED","EXHAUSTED","VERIFIED") or type(rec.get("attempts",0)) is not int or not 0<=rec.get("attempts",0)<AUTO_RECHECK_LIMIT:return False
+        if rec.get("last_checked"):
+            try:
+                last=datetime.fromisoformat(rec["last_checked"])
+                if last.tzinfo is None or (datetime.now(timezone.utc)-last).total_seconds()<AUTO_RECHECK_INTERVAL:return False
+            except (ValueError,TypeError):return False
+        return True
+
+    def automatic_recheck(self):
+        """Reconcile existing approved installation evidence, never modify CCs or restart."""
+        with self.lock():
+            j=self.read()
+            if not self.automatic_verification_due(j):return self.public_journal()
+            rec=j.get("automatic_verification") or {};attempt=rec.get("attempts",0)+1
+            try:
+                p=self.degraded_preview(automatic=True)
+                checked=self.supervisor.check()
+                require(checked!="FAIL","CONFIGURATION_CHECK_FAILED")
+                require(checked=="PASS","CONFIGURATION_NOT_VERIFIED")
+                final=self.degraded_preview(automatic=True)
+                require(p["plan_hash"]==final["plan_hash"],"STALE_DEGRADED_REVIEW")
+            except (Rejected,OSError) as exc:
+                code=str(exc) if isinstance(exc,Rejected) else "IO_ERROR"
+                # Only fixed technical reason codes are surfaced, never raw exception content.
+                if not re.fullmatch(r"[A-Z0-9_]+(?::[a-z0-9_]+)?(?::[A-Z0-9_]+)?",code) or len(code)>180:code="VERIFICATION_NOT_ESTABLISHED"
+                transient=code.split(":",1)[0] in {"CORE_NOT_READY_OR_MIGRATION","PENDING_DEPENDENCY_CATALOGUE_UNAVAILABLE","PENDING_DEPENDENCY_RUNTIME_NOT_VERIFIED","INSTALLED_RUNTIME_NOT_VERIFIED","ORIGINAL_RUNTIME_NOT_RULED_OUT","CONFIGURATION_NOT_VERIFIED","STALE_DEGRADED_REVIEW"}
+                status="WAITING" if transient and attempt<AUTO_RECHECK_LIMIT else "EXHAUSTED" if transient else "BLOCKED"
+                j["automatic_verification"]={"status":status,"attempts":attempt,"last_checked":utc(),"reason":code}
+                # Preserve the original diagnostic and exact recovery phase; journal outcome is durable.
+                self._write(j,j["phase"],j["detail"])
+            else:
+                j["rollback_probes"]=final["probes"]
+                j["activation_evidence"]=final["activation_evidence"]
+                j["functional_acceptance_pending"]={}
+                j["automatic_verification"]={"status":"VERIFIED","attempts":attempt,"last_checked":utc(),"reason":None}
+                detail="Core and exact target runtime verified automatically; no additional restart"
+                if j["activation_evidence"]=="TARGET_RUNTIME_VERIFIED_RESTART_ACK_UNCERTAIN":detail+="; restart acknowledgement remains uncertain"
+                self._write(j,"COMPLETED",detail)
+            return self.public_journal()
 
     def keep_degraded(self,plan_hash):
         with self.lock():

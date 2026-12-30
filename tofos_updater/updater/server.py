@@ -7,7 +7,7 @@ from datetime import datetime,timezone
 from urllib.parse import parse_qs
 from catalog import *
 from clients import GitHub, GitHubSources, Supervisor
-from transaction import Engine
+from transaction import Engine, AUTO_RECHECK_INTERVAL, AUTO_RECHECK_LIMIT
 
 def esc(value):return html.escape(str(value),quote=True)
 def rowtext(obj):return esc(json.dumps(obj,indent=2,ensure_ascii=True))
@@ -274,7 +274,7 @@ def file_report_html(report):
 def default_options():
     return {"github_token":"","github_repository":REPO,"catalog_ref":"tofos-updater-v1-00","catalogue_path":CATALOG_PATH,"primary_allow_approved_installs":False,"additional_sources":[],"enable_apply":False,
             "allowed_domains":[], # legacy migration seed only; not a visible option
-            "startup_timeout_seconds":300}
+            "startup_timeout_seconds":600}
 
 def configured_sources(opts):
     extra=opts["additional_sources"]
@@ -366,6 +366,19 @@ class Controller:
                     try:self._refresh()
                     except Exception:pass
         threading.Thread(target=job,daemon=False).start()
+    def automatic_recheck_tick(self):
+        # Recheck independently of browser. Never invalidate an operator review.
+        with self.guard:
+            if self.running or self.preview is not None:return False
+            try:
+                if not self.engine.automatic_verification_due():return False
+                self.background(self.engine.automatic_recheck)
+                return True
+            except (Rejected,OSError):return False
+    def automatic_recheck_loop(self):
+        while True:
+            self.automatic_recheck_tick()
+            time.sleep(AUTO_RECHECK_INTERVAL)
     def _selection_context(self,v,inventory_fresh):
         if not inventory_fresh or not v.get("catalogue") or not v.get("apply_enabled"):return ""
         batch_ids=sorted(r["id"] for r in v.get("releases",[]) if not r["reasons"])
@@ -489,6 +502,10 @@ class Controller:
             v=self.view;j=v.get("journal")
             clear_for_update=not j or (j.get("phase") in ("COMPLETED","ABORTED","ROLLED_BACK") and not (j.get("trial")=="CANARY" and j.get("phase")=="COMPLETED"))
             phase=(j or {}).get("phase")
+            av=(j or {}).get("automatic_verification") or {}
+            if not isinstance(av,dict):av={}
+            try:scheduled=bool(j and self.engine.enable_apply and not self.preview and (av.get("status")=="WAITING" or self.engine.automatic_verification_due()))
+            except (Rejected,OSError):scheduled=False
             display_message=self.message
             if not clear_for_update and self.message in ("Completed",phase):
                 display_message="Job finished. Transaction remains "+str(phase)+"; review the selection lock below."
@@ -498,7 +515,8 @@ class Controller:
                 return '<form method="post" action="">'+csrf+content+'<button '+('class="secondary" ' if secondary else '')+'name="action" value="'+esc(action)+'">'+esc(label)+'</button></form>'
             s=['<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>TOFOS Updater</title><style>',CSS,'</style>']
             if self.running:s.append('<meta http-equiv="refresh" content="4">')
-            s.append('</head><body><main><h1>TOFOS Updater · V1.31</h1><p class="muted">Private, version-pinned custom components</p><div class="layout"><section class="inventory">')
+            elif scheduled:s.append('<meta http-equiv="refresh" content="15">')
+            s.append('</head><body><main><h1>TOFOS Updater · V1.32</h1><p class="muted">Private, version-pinned custom components</p><div class="layout"><section class="inventory">')
             s.append('<div class="panel"><b>Core:</b> '+esc(v.get("core_version") or "Not checked")+' · '+esc(v.get("core_health"))+'<br><b>Mode:</b> '+('Writes enabled; approved releases only' if v.get("apply_enabled") else '<span class="warn">Read-only / file verification</span>')+'<p class="message" role="status" aria-live="polite">'+esc(display_message)+'</p>'+copy_error_html(self.copy_error))
             if self.running:s.append('<p class="warn">A job is running. You can leave this page. The independent App continues.</p>')
             else:
@@ -509,9 +527,17 @@ class Controller:
                     "RESTART_PENDING":"Files are installed; activation and verification are pending. Review the pending restart or cancel the staged update before selecting more components.",
                     "MANUAL_RECOVERY":"Review and unlock only if the original files and running versions have already been restored and can be verified. Otherwise retain backups and inspect the error; no force reset. Do not force another restart or update.",
                 }.get(phase,"An unresolved transaction is active. Wait for it to finish or review the recovery details before selecting more components.")
+                if scheduled:guidance="Waiting for Core and component verification. Automatic read-only rechecks continue; no additional restart."
                 if phase=="RESTART_PENDING" and str((j or {}).get("detail","")).startswith("Dependency review required"):
                     guidance="A dependency review is outstanding. Resolve the reported dependency or cancel the pending update before attempting restart."
                 s.append('<div class="selection-lock restart-banner" id="shared-transaction-actions" role="alert"><b>Update selection locked · '+esc(phase)+'</b><p>'+esc(guidance)+'</p><p>Batch and management checkboxes are unavailable until this transaction is resolved.</p>'+copy_error_html(transaction_copy_text(j)))
+                if av and av.get("status") in ("WAITING","BLOCKED","EXHAUSTED"):
+                    reason=av.get("reason")
+                    if not isinstance(reason,str) or len(reason)>180 or not re.fullmatch(r"[A-Z0-9_]+(?::[a-z0-9_]+)?(?::[A-Z0-9_]+)?",reason):reason="NOT_VERIFIED"
+                    attempts=av.get("attempts",0)
+                    if type(attempts) is not int or not 0<=attempts<=AUTO_RECHECK_LIMIT:attempts=0
+                    msg="Verification "+str(av.get("status"))+" · check "+str(attempts)+" / "+str(AUTO_RECHECK_LIMIT)+" · "+reason
+                    s.append('<p role="status" class="'+('muted' if scheduled else 'warn')+'">'+esc(msg)+'</p>'+copy_error_html(msg))
                 if self.selection_result=="recovery_refused" or (self.copy_error and not self.running and not self.preview):
                     s.append('<div id="preview-selection-refused" class="preview-selection-refused message" role="alert" tabindex="-1"><b>Recovery review not completed</b><p>'+esc(display_message)+'</p><p>No installed files or restart state were changed.</p>'+copy_error_html(self.copy_error)+'</div>')
                 if not self.running and not self.preview and j.get("trial")!="CANARY" and v.get("apply_enabled"):
@@ -811,6 +837,7 @@ class Controller:
             s.append('</section><aside class="side" aria-label="Transaction status and output">')
             phase=(j or {}).get("phase")
             short_status="Job running" if self.running else {"RESTART_PENDING":"Restart pending","MANUAL_RECOVERY":"Recovery required","DEGRADED":"Recovery required","COMPLETED":"Update complete","ROLLED_BACK":"Rolled back","ABORTED":"Update stopped"}.get(phase,"No transaction" if not phase else phase.replace("_"," ").title())
+            if scheduled and not self.running:short_status="Waiting for verification"
             if phase=="COMPLETED" and any(x.get("unconfigured_install") for x in (j or {}).get("versions",[])):short_status="Files installed · setup separate"
             if phase=="COMPLETED" and j.get("functional_acceptance_pending"):short_status="Files kept · functional issue remains"
             status_class="warn" if (j or {}).get("functional_acceptance_pending") or phase in ("RESTART_PENDING","MANUAL_RECOVERY","DEGRADED") else "good" if phase=="COMPLETED" else "muted"
@@ -822,7 +849,7 @@ class Controller:
                 if j.get("phase")=="RESTART_PENDING":
                     s.append('<p class="restart-banner">Restart pending. Files are installed; running code may still be old. Other updates are blocked.</p>')
 
-                if j.get("phase")=="DEGRADED":s.append('<p class="warn">Use Review installed version above or under the affected component before continuing. No further restart is required just to recheck.</p>')
+                if j.get("phase")=="DEGRADED":s.append('<p class="'+('muted' if scheduled else 'warn')+'">'+('Automatic verification is pending; no additional restart.' if scheduled else 'Use Review installed version above or under the affected component before continuing. No further restart is required just to recheck.')+'</p>')
                 if j.get("functional_acceptance_pending"):s.append('<p class="warn">Functional acceptance remains pending: '+esc(j["functional_acceptance_pending"])+'</p>')
                 if j.get("phase")=="MANUAL_RECOVERY":s.append('<p class="warn">Stop. Backups and journal retained. Follow the out-of-band recovery guide; no restart loop.</p>')
             else:s.append('<p>No transaction yet.</p>')
@@ -908,11 +935,12 @@ def main():
     require(type(opts["enable_apply"]) is bool and type(opts["startup_timeout_seconds"]) is int and 60<=opts["startup_timeout_seconds"]<=900,"OPTIONS_INVALID")
     token=opts["github_token"]
     require(isinstance(token,str) and "\n" not in token and "\r" not in token,"TOKEN_INVALID")
-    engine=Engine("/ha_config","/data",configured_sources(opts),Supervisor(os.environ.get("SUPERVISOR_TOKEN","")),allowed,timeout=opts["startup_timeout_seconds"],enable_apply=opts["enable_apply"])
+    engine=Engine("/ha_config","/data",configured_sources(opts),Supervisor(os.environ.get("SUPERVISOR_TOKEN","")),allowed,timeout=max(600,opts["startup_timeout_seconds"]),enable_apply=opts["enable_apply"])
     controller=Controller(engine)
     # Durable pending recovery is independent of the browser and Core itself.
     pending=engine.public_journal()
     if pending and pending.get("phase") not in ("COMPLETED","ABORTED","ROLLED_BACK","DEGRADED","MANUAL_RECOVERY"):
         controller.background(engine.recover)
+    threading.Thread(target=controller.automatic_recheck_loop,daemon=True).start()
     Server(("0.0.0.0",8099),controller).serve_forever()
 if __name__=="__main__":main()

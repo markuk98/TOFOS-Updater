@@ -1,3 +1,7 @@
+## V1.32
+- Longer Core startup grace and bounded automatic, journal-only verification after a delayed or uncertain restart. Exact ready runtime, files, backup, current dependency graph and configuration proof are mandatory; no repeated restart.
+- Show the reason and retry progress rather than asking the operator to dismiss a generic warning.
+
 # V1.31 — staged
 
 Quarantine well-formed future runtime probe releases instead of blocking Sync. Review and unlock evidence-backed target or already restored originals, with no blind reset or extra Core restart.

@@ -36,3 +36,6 @@ The App's test suite uses offline Supervisor and catalogue mocks. A real App Sto
 ## Runtime review after restart
 
 If a transaction is DEGRADED, select **Review installed version** beneath the affected component. The updater verifies the exact files, backup, accepted restart, running Core and fresh component version/action registration. Confirm **Keep installed files** to retain that release without another restart. Any functional NOT_READY result stays recorded in the journal and visible until subsequent transactions; it does not mean the component is healthy. An ambiguous restart, missing runtime, stale version, changed files or failed configuration check still requires investigation.
+
+### Automatic post-restart recheck (V1.32)
+Core is given at least ten minutes to start (up to the configured 900 seconds). An ordinary unresolved post-restart transaction gets up to 20 read-only verification attempts, roughly 30 seconds apart, independent of the browser. This does not repeat a restart or modify component files. Only exact current approval/dependency, intact backup, target files, fresh ready runtimes and successful configuration check permit automatic completion. A lost restart response remains recorded as uncertain. A specific structural failure or exhausted check remains locked for explicit review. A functional issue is never silently dismissed.
