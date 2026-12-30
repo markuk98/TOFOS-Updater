@@ -100,7 +100,7 @@ def runtime_probe_kind(e):
     # The only newly admitted versions are the exact isolated Shed beta
     # builds. All existing legacy exceptions retain their original version gate.
     if kind=="shed_beta_diagnostics":
-        require(isinstance(e.get("runtime_version"),str) and e["runtime_version"] in ("4.0.2","4.0.3"),"RUNTIME_PROBE_KIND_INVALID")
+        require(isinstance(e.get("runtime_version"),str) and e["runtime_version"] in ("4.0.2","4.0.3","4.0.4"),"RUNTIME_PROBE_KIND_INVALID")
         require(e.get("manifest_version",e["runtime_version"])==e["runtime_version"] and e.get("domain")=="tofos_load_shedding" and e.get("runtime_entity") is None and e.get("runtime_states",[])==[] and e.get("read_only_probe")=="tofos_load_shedding.diagnostics","RUNTIME_PROBE_KIND_INVALID")
         return kind
     require(isinstance(e.get("runtime_version"),str) and version(e["runtime_version"])==(4,0,1),"RUNTIME_PROBE_KIND_INVALID")

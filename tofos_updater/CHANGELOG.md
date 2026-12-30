@@ -1,3 +1,7 @@
+# V1.28 — staged
+
+Admit only exact Shed beta 4.0.4 to the existing strict read-only runtime probe. Do not broaden service access or permit active updates.
+
 # V1.27 — staged
 
 Strict fixed read-only Shed beta .02/.03 probe checks fresh versioned diagnostics and isolated TEST OFF. Never qualifies active operation or arbitrary service calls.
