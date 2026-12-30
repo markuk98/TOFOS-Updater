@@ -20,7 +20,7 @@ class ShedProbe(unittest.TestCase):
         self.responses={REG:[{"domain":D,"services":{"diagnostics":{},"canary_test_status":{},"set_mode":{}}}],DIAG:{"changed_states":[],"service_response":self.diag},CANARY:{"changed_states":[],"service_response":self.canary}}
         self.s.http=FakeHTTP(self.responses)
     def test_exact_catalog_and_fixed_endpoints(self):
-        for v in ("4.0.2","4.0.3"):
+        for v in ("4.0.2","4.0.3","4.0.4","4.0.5"):
             spec={**SPEC,"runtime_version":v};e,_=release(D,v,"4.0.1");e.update(spec)
             cat={"schema_version":1,"source_repository":REPO,"releases":[e]};self.assertTrue(runtime_probe_available(e));validate_catalog(cat,{D})
             self.diag["version"]=self.canary["version"]=v
@@ -29,7 +29,7 @@ class ShedProbe(unittest.TestCase):
             self.assertEqual(self.s.runtime_probe(spec,self.cfg,iso(self.now-timedelta(seconds=1)),observation=observed),"LOADED_VERSION_VERIFIED")
             self.assertEqual(self.s.http.calls,[(REG,"GET",None),(DIAG,"POST",{}),(CANARY,"POST",{})])
             self.assertEqual(observed["state"],"OFF");self.assertNotIn("NEVER_DISCLOSE",str(observed))
-        for change in ({"runtime_version":"4.0.1"},{"runtime_version":"4.0.4"},{"manifest_version":"4.0.4"},{"runtime_version":"4.00.03"},{"domain":"tofos_other"},{"read_only_probe":D+".set_mode"},{"runtime_entity":"sensor.tofos_shed"},{"runtime_states":["OFF"]}):
+        for change in ({"runtime_version":"4.0.1"},{"runtime_version":"4.0.6"},{"manifest_version":"4.0.4"},{"runtime_version":"4.00.03"},{"domain":"tofos_other"},{"read_only_probe":D+".set_mode"},{"runtime_entity":"sensor.tofos_shed"},{"runtime_states":["OFF"]}):
             forged={**SPEC,**change};self.s.http.calls.clear()
             with self.assertRaises(Rejected):runtime_probe_kind(forged)
             self.assertEqual(self.s.runtime_probe(forged,{"components":[forged["domain"]]}),"NOT_VERIFIED")
@@ -45,6 +45,10 @@ class ShedProbe(unittest.TestCase):
             self.canary[key]=prior
         for answer in (self.diag,self.canary):
             answer["version"]="4.0.3";self.assertEqual(self.s.runtime_probe(SPEC,self.cfg),"VERSION_MISMATCH");answer["version"]="4.0.2"
+    def test_explain_active_canary_test_not_misleading_off(self):
+        self.canary["mode"]="TEST";observed={}
+        self.assertEqual(self.s.runtime_probe(SPEC,self.cfg,observation=observed),"NOT_READY")
+        self.assertEqual(observed["state"],"TEST");self.assertEqual(observed["canary_test_mode"],"TEST")
     def test_stale_boundary_freshness_and_service_envelope(self):
         for key in (DIAG,CANARY):
             r=self.responses[key];r["changed_states"]=[{"entity_id":"switch.x"}];self.assertEqual(self.s.runtime_probe(SPEC,self.cfg),"NOT_VERIFIED");r["changed_states"]=[]

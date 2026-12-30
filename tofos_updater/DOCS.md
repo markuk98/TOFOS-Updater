@@ -39,3 +39,6 @@ If a transaction is DEGRADED, select **Review installed version** beneath the af
 
 ### Automatic post-restart recheck (V1.32)
 Core is given at least ten minutes to start (up to the configured 900 seconds). An ordinary unresolved post-restart transaction gets up to 20 read-only verification attempts, roughly 30 seconds apart, independent of the browser. This does not repeat a restart or modify component files. Only exact current approval/dependency, intact backup, target files, fresh ready runtimes and successful configuration check permit automatic completion. A lost restart response remains recorded as uncertain. A specific structural failure or exhausted check remains locked for explicit review. A functional issue is never silently dismissed.
+
+### Verified post-setup recovery (V1.33)
+For the exact Daikin commissioning release only, Review & unlock can retain a disconnected read-only entry that was added before files-only transaction verification resolved. Exact source and file identity, current approval/dependencies, original absence, fresh linked runtime, one entry with polling disabled and full successful configuration check are required. No forced acceptance, restart, device command or removal. Other unverified files-only installations remain locked for separate review.

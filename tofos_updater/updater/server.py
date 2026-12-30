@@ -103,7 +103,9 @@ def transaction_copy_text(j):
             if not isinstance(row,dict):continue
             domain=row.get("domain");before=row.get("from");after=row.get("to")
             if isinstance(domain,str) and DOMAIN.fullmatch(domain):
-                if all(isinstance(x,str) and len(x)<=32 and VERSION.fullmatch(x) for x in (before,after)):
+                if before is None and isinstance(after,str) and len(after)<=32 and VERSION.fullmatch(after):
+                    lines.append(domain+": Not installed → "+after)
+                elif all(isinstance(x,str) and len(x)<=32 and VERSION.fullmatch(x) for x in (before,after)):
                     lines.append(domain+": "+before+" → "+after)
     return _bounded_copy("\n".join(lines))
 
@@ -516,7 +518,7 @@ class Controller:
             s=['<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>TOFOS Updater</title><style>',CSS,'</style>']
             if self.running:s.append('<meta http-equiv="refresh" content="4">')
             elif scheduled:s.append('<meta http-equiv="refresh" content="15">')
-            s.append('</head><body><main><h1>TOFOS Updater · V1.32</h1><p class="muted">Private, version-pinned custom components</p><div class="layout"><section class="inventory">')
+            s.append('</head><body><main><h1>TOFOS Updater · V1.33</h1><p class="muted">Private, version-pinned custom components</p><div class="layout"><section class="inventory">')
             s.append('<div class="panel"><b>Core:</b> '+esc(v.get("core_version") or "Not checked")+' · '+esc(v.get("core_health"))+'<br><b>Mode:</b> '+('Writes enabled; approved releases only' if v.get("apply_enabled") else '<span class="warn">Read-only / file verification</span>')+'<p class="message" role="status" aria-live="polite">'+esc(display_message)+'</p>'+copy_error_html(self.copy_error))
             if self.running:s.append('<p class="warn">A job is running. You can leave this page. The independent App continues.</p>')
             else:
@@ -679,6 +681,7 @@ class Controller:
                     s.append('<p class="good"><b>Original files and running versions verified.</b> Accepting records the restored baseline and unlocks selection, without moving files or restarting. Backups and journal are retained.</p>')
                 elif p["kind"]=="keep":
                     s.append('<p class="warn">Keep the verified installed files without another restart. Any NOT_READY status remains a functional issue; this will not claim that the integration is healthy. Exact backups remain intact.</p>')
+                    if str(p.get("activation_evidence","")).startswith("DAIKIN_POST_SETUP_VERIFIED_"):s.append('<p class="good">Daikin exact files and disconnected read-only configuration entry verified. Keep this setup without restarting. Physical commissioning remains separate; no successful restart acknowledgement is invented.</p>')
                     if p.get("activation_evidence")=="TARGET_RUNTIME_VERIFIED_RESTART_ACK_UNCERTAIN":s.append('<p class="warn">Restart acknowledgement was uncertain. Every distinct target runtime is now verified; the original versions are ruled out. Keeping files records this evidence, not a successful restart acknowledgement.</p>')
                 else:s.append('<p>Restore verified backup and request one normal Core restart.</p>')
                 s.append('<p>The bridge, MQTT, SQL data, automations and HA configuration are not changed by this installer.</p>')

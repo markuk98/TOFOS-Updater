@@ -1,3 +1,7 @@
+## V1.33
+- Evidence-bound recovery for exact first-time Daikin .02 files-only transaction after disconnected setup and uncertain restart; no restart or config-entry removal.
+- Shed upgrade refusal identifies active isolated Canary TEST rather than reporting misleading production OFF.
+
 ## V1.32
 - Longer Core startup grace and bounded automatic, journal-only verification after a delayed or uncertain restart. Exact ready runtime, files, backup, current dependency graph and configuration proof are mandatory; no repeated restart.
 - Show the reason and retry progress rather than asking the operator to dismiss a generic warning.

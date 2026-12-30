@@ -182,6 +182,43 @@ class Supervisor:
         except HTTPFailure as e:
             if e.status in (400,401,403,409,422):return "REFUSED"
             return "AMBIGUOUS"
+    def daikin_post_setup_probe(self,config,not_before,entry_id):
+        """Fixed read-only state proof for the exact commissioned-off Daikin recovery."""
+        domain="tofos_daikin_altherma";ver="4.0.2"
+        if domain not in config.get("components",[]):return "NOT_LOADED"
+        def fresh(state,boundary):
+            try:
+                at=datetime.fromisoformat(state["last_updated"].replace("Z","+00:00"))
+                return at.tzinfo is not None and at>=boundary and -5<=(datetime.now(timezone.utc)-at).total_seconds()<=90
+            except (ValueError,TypeError,KeyError,AttributeError):return False
+        try:
+            boundary=datetime.fromisoformat(not_before.replace("Z","+00:00"))
+            if boundary.tzinfo is None or boundary>datetime.now(timezone.utc):return "STALE_RUNTIME"
+            rows=self._call("/core/api/services",size=10*1024*1024)
+            names={"check","diagnostics","sources","snapshot","monitor"}
+            if not isinstance(rows,list) or not any(isinstance(x,dict) and x.get("domain")==domain and isinstance(x.get("services"),dict) and set(x["services"])==names for x in rows):return "SERVICE_MISSING"
+            for _ in range(2):
+                st=self._call("/core/api/states/sensor.tofos_daikin_altherma_status",size=128*1024)
+                sn=self._call("/core/api/states/sensor.tofos_daikin_altherma_poll_snapshot",size=512*1024)
+                if not isinstance(st,dict) or not isinstance(sn,dict) or not isinstance(st.get("attributes"),dict) or not isinstance(sn.get("attributes"),dict):return "NOT_VERIFIED"
+                a=st["attributes"];b=sn["attributes"]
+                if a.get("version")!=ver or b.get("version")!=ver:return "VERSION_MISMATCH"
+                if not fresh(st,boundary) or not fresh(sn,boundary):return "STALE_RUNTIME"
+                if (st.get("state")!="OBSERVE" or a.get("owner_mode")!="READ_ONLY" or a.get("commissioning") is not True
+                    or a.get("history")!="COMMISSIONING_PENDING" or a.get("last_success_utc") is not None or "last_success_utc" not in a
+                    or b.get("schema")!="tofos_daikin_device_snapshot_v1" or b.get("domain")!=domain or b.get("entry_id")!=entry_id
+                    or b.get("owner_mode")!="READ_ONLY" or b.get("status")!="OBSERVE" or b.get("quality")!="OBSERVE" or b.get("ok") is not False
+                    or b.get("last_success_utc") is not None or "last_success_utc" not in b):return "NOT_READY"
+                pid=b.get("poll_id")
+                if not isinstance(pid,str) or not re.fullmatch(r"[0-9a-f]{32}:[1-9][0-9]*",pid):return "NOT_VERIFIED"
+                if a.get("poll_id")!=pid or sn.get("state")!=pid:continue
+                fields=b.get("fields");mon=b.get("monitor")
+                if not isinstance(fields,dict) or len(fields)!=29 or not all(isinstance(f,dict) and f.get("quality")=="WAITING" and all(k in f and f[k] is None for k in ("raw_value","value","observed_at_utc")) for f in fields.values()):return "NOT_READY"
+                if not isinstance(mon,dict) or mon.get("schema")!="tofos_heat_pump_monitor_sources_v1" or mon.get("entry_id")!=entry_id or mon.get("version")!=ver or mon.get("status")!="OBSERVE" or mon.get("owner_mode")!="READ_ONLY" or mon.get("quality")!="WAITING" or mon.get("daikin_poll_id")!=pid or any(k not in mon or mon[k] is not None for k in ("thermal_power_kw","electrical_power_kw","cop_live")):return "NOT_READY"
+                return "LOADED_VERSION_VERIFIED"
+            return "NOT_VERIFIED"
+        except (Rejected,ValueError,TypeError,AttributeError):return "NOT_VERIFIED"
+
     def runtime_probe_observation(self,e,config):
         observed={}
         result=self.runtime_probe(e,config,observation=observed)
@@ -237,7 +274,10 @@ class Supervisor:
                 if not isinstance(response,dict) or response.get("changed_states")!=[] or not isinstance(response.get("service_response"),dict):return "NOT_VERIFIED"
                 test=response["service_response"]
                 if test.get("version")!=e["runtime_version"]:return "VERSION_MISMATCH"
-                if test.get("ok") is not True or test.get("scope")!="CANARY_ONLY" or test.get("mode")!="OFF" or test.get("physical_writes") is not False or test.get("production_writes_approved") is not False:return "NOT_READY"
+                if test.get("ok") is not True or test.get("scope")!="CANARY_ONLY" or test.get("mode")!="OFF" or test.get("physical_writes") is not False or test.get("production_writes_approved") is not False:
+                    if observation is not None and test.get("mode")=="TEST" and test.get("scope")=="CANARY_ONLY":
+                        observation["canary_test_mode"]="TEST";observation["state"]="TEST"
+                    return "NOT_READY"
                 return "LOADED_VERSION_VERIFIED"
             if kind=="settled_check_v40001":
                 # Fixed response-only endpoint; no catalogue-supplied service names or body.

@@ -6,6 +6,9 @@ from pathlib import Path
 from catalog import *
 from canary import *
 
+DAIKIN_POST_SETUP_DOMAIN="tofos_daikin_altherma"
+DAIKIN_POST_SETUP_VERSION="4.0.2"
+DAIKIN_POST_SETUP_SOURCE_PIN="6d4ddf606e1cb6a1e8c830406a0e0b7648e5c1751542dbb130ca35e746c4a487"
 AUTO_RECHECK_LIMIT=20
 AUTO_RECHECK_INTERVAL=30
 AUTO_RECHECK_TIMEOUT_DETAIL="Core readiness or restart result unknown; stop rather than retry"
@@ -164,11 +167,9 @@ class Engine:
         # review; never overwrite it with another plan.
         require(j is None or j["phase"] in {"COMPLETED","ABORTED","ROLLED_BACK"},"PREVIOUS_TRANSACTION_REQUIRES_REVIEW")
         require(j is None or j.get("trial")!="CANARY" or self.enable_canary_test or j["phase"] in {"ABORTED","ROLLED_BACK"},"LEGACY_TRIAL_REQUIRES_V106_RECOVERY")
-    def _check_first_install(self,owners):
-        domains={o["domain"] for o in owners if o.get("first_install") or o.get("unconfigured_install")}
-        if not domains:return
-        # Only inspect domain presence in HA's local config-entry registry. Never
-        # copy entries, credentials, config data or their values into the journal.
+    def _config_entry_rows(self):
+        # Read registry safely; callers inspect only relevant domains and bounded
+        # identity/boolean fields. Never publish entry data or credentials.
         registry=self.config/".storage"/"core.config_entries"
         try:
             require(regular_dir(registry.parent),"CONFIG_ENTRY_REGISTRY_UNAVAILABLE")
@@ -183,7 +184,10 @@ class Engine:
             data=read_json(raw);rows=data["data"]["entries"]
             require(isinstance(rows,list) and all(isinstance(r,dict) and isinstance(r.get("domain"),str) for r in rows),"CONFIG_ENTRY_REGISTRY_UNAVAILABLE")
         except (OSError,ValueError,KeyError,TypeError):raise Rejected("CONFIG_ENTRY_REGISTRY_UNAVAILABLE") from None
-        require(not any(r["domain"] in domains for r in rows),"FIRST_INSTALL_CONFIG_ENTRY_EXISTS")
+        return rows
+    def _check_first_install(self,owners):
+        domains={o["domain"] for o in owners if o.get("first_install") or o.get("unconfigured_install")}
+        if domains:require(not any(r["domain"] in domains for r in self._config_entry_rows()),"FIRST_INSTALL_CONFIG_ENTRY_EXISTS")
     def _check_unconfigured(self,owners,config):
         inactive=[o for o in owners if o.get("unconfigured_install")]
         if not inactive:return
@@ -349,6 +353,8 @@ class Engine:
         if detail.get("http_reason"):msg+="\nProbe HTTP result: "+detail["http_reason"]+"."
         if domain=="tofos_accounting_v4" and detail.get("state")=="SOURCE_MISSING":
             msg+="\nAccounting is waiting for source data. Wait for the next actual ten-minute sample, then refresh and preview again. No additional restart is needed for this condition."
+        elif domain=="tofos_load_shedding" and detail.get("canary_test_mode")=="TEST":
+            msg+="\nThe isolated Canary TEST session is still active. Stop it using the Canary control or tofos_load_shedding.stop_canary_test, then sync and preview. No restart."
         elif result=="NOT_LOADED":msg+="\nCheck that the integration is configured and loaded. Refresh after it is healthy; do not enable another owner."
         elif result=="VERSION_MISMATCH":msg+="\nCheck the running version against the installed baseline and existing transaction status before retrying; do not force an update."
         else:msg+="\nCheck the integration status and source availability, then refresh and preview again when healthy. No automatic retry or restart."
@@ -809,6 +815,60 @@ class Engine:
                 else:self._write(j,"MANUAL_RECOVERY","Ambiguous restart/rollback state; no repeat")
             except (Rejected,OSError):self._write(j,"MANUAL_RECOVERY","Interrupted transaction requires manual inspection")
             return self.public_journal()
+    @staticmethod
+    def _daikin_source_pinned(repo,commit,root):
+        return isinstance(repo,str) and isinstance(commit,str) and isinstance(root,str) and hash_bytes(canonical([repo.casefold(),commit,root]))==DAIKIN_POST_SETUP_SOURCE_PIN
+
+    def _daikin_post_setup_candidate(self,j):
+        owners=j.get("owners",[]);versions=j.get("versions",[])
+        if len(owners)!=1 or len(versions)!=1:return False
+        o=owners[0];v=versions[0]
+        return (o.get("domain")==DAIKIN_POST_SETUP_DOMAIN and o.get("release_id")==DAIKIN_POST_SETUP_DOMAIN+"@"+DAIKIN_POST_SETUP_VERSION
+                and o.get("unconfigured_install") and not o.get("first_install") and o.get("original_absent") is True and o.get("original") is None
+                and v.get("domain")==DAIKIN_POST_SETUP_DOMAIN and v.get("from") is None and v.get("to")==DAIKIN_POST_SETUP_VERSION
+                and v.get("original_absent") is True and self._daikin_source_pinned(v.get("source_repository"),v.get("source_commit"),v.get("source_root"))
+                and j.get("auto_restart") is False and not v.get("local_dependencies"))
+
+    def _daikin_post_setup_preview(self,j,phases,accepted):
+        """Exact one-release recovery after operator has already added disconnected entry."""
+        domain=DAIKIN_POST_SETUP_DOMAIN;o=j["owners"][0];v=j["versions"][0]
+        require(self._daikin_post_setup_candidate(j) and phases.count("RESTART_REQUESTED")==1 and phases.count("RESTART_ACCEPTED")<=1
+                and phases.count("RESTART_AMBIGUOUS")<=1 and not ("RESTART_ACCEPTED" in phases and "RESTART_AMBIGUOUS" in phases),
+                "RESTART_NOT_VERIFIED")
+        try:
+            config_at=datetime.fromisoformat(j["config_verified_at"]);requested=datetime.fromisoformat(j["restart_requested_at"])
+            require(config_at.tzinfo is not None and requested.tzinfo is not None and config_at<=requested<=datetime.now(timezone.utc),"RESTART_NOT_VERIFIED")
+        except (KeyError,TypeError,ValueError):raise Rejected("RESTART_NOT_VERIFIED") from None
+        self._pending_files(j)
+        try:self.sync()
+        except (Rejected,OSError):raise Rejected("PENDING_DEPENDENCY_CATALOGUE_UNAVAILABLE") from None
+        e=self.entries.get(o["release_id"])
+        require(isinstance(e,dict) and not e.get("not_allowed") and not e.get("runtime_probe_unsupported") and e.get("status")=="staging"
+                and e.get("source_install_trusted",True) and e.get("rollback_approved") and e.get("restart_required")
+                and e.get("manual_activation_required") and e.get("manual_acceptance_required") and not e.get("automatic_update_all_eligible")
+                and self._daikin_source_pinned(e.get("source_repo",REPO),e.get("source_commit"),e.get("source_root"))
+                and release_identity(e)==o["target_identity"] and e.get("unconfigured_install")==o["unconfigured_install"]
+                and e["unconfigured_install"].get("allow_absent") is True and e["unconfigured_install"].get("core")==j["core"]
+                and not e.get("dependencies"),"PENDING_RELEASE_NOT_APPROVED")
+        self.github.verify_release_tree(e)
+        self._validate_pending_dependencies(j)
+        matching=[r for r in self._config_entry_rows() if r["domain"]==domain]
+        require(len(matching)==1,"DAIKIN_SINGLE_ENTRY_NOT_VERIFIED")
+        row=matching[0];entry_id=row.get("entry_id");data=row.get("data");options=row.get("options",{})
+        require(isinstance(entry_id,str) and re.fullmatch(r"[0-9A-Za-z]{26,32}",entry_id)
+                and row.get("disabled_by") is None and isinstance(data,dict) and isinstance(options,dict)
+                and options.get("poll_enabled",data.get("poll_enabled")) is False,"DAIKIN_DISCONNECTED_SETUP_NOT_VERIFIED")
+        state,cfg=self.supervisor.health()
+        require(state=="RUNNING" and self.supervisor.migration() is False and cfg.get("version")==j["core"],"CORE_NOT_READY_OR_MIGRATION")
+        probe=self.supervisor.daikin_post_setup_probe(cfg,j["restart_requested_at"],entry_id)
+        require(probe=="LOADED_VERSION_VERIFIED","INSTALLED_RUNTIME_NOT_VERIFIED:"+domain+":"+probe)
+        self._pending_files(j)
+        plan={"id":j["id"],"core":j["core"],"versions":j["versions"],"probes":{domain:probe},
+              "activation_evidence":"DAIKIN_POST_SETUP_VERIFIED_RESTART_ACCEPTED" if accepted else "DAIKIN_POST_SETUP_VERIFIED_RESTART_ACK_UNCERTAIN",
+              "action":"Keep exact configured read-only Daikin entry; physical commissioning remains separate; no restart",
+              "files":{domain:o["target_identity"]},"entry_identity":hash_bytes(entry_id.encode())}
+        return dict(plan,plan_hash=hash_bytes(canonical(plan)))
+
     def degraded_preview(self,automatic=False):
         """Verify installed files and post-restart identity, separately from functional health."""
         j=self.read()
@@ -818,6 +878,8 @@ class Engine:
         require(j.get("restarts")==1 and isinstance(j.get("restart_requested_at"),str)
                 and not any(p in ("ROLLBACK_REQUIRED","ROLLING_BACK","RESTORED","ROLLBACK_RESTART_REQUESTED","ROLLBACK_RESTART_ACCEPTED","ROLLED_BACK") for p in phases),"RESTART_NOT_VERIFIED")
         accepted="RESTART_ACCEPTED" in phases and "RESTART_AMBIGUOUS" not in phases
+        if not automatic and self._daikin_post_setup_candidate(j):
+            return self._daikin_post_setup_preview(j,phases,accepted)
         if automatic:
             require(phases.count("RESTART_REQUESTED")==1 and phases.count("RESTART_ACCEPTED")<=1 and bool(j["owners"]),"RESTART_NOT_VERIFIED")
             try:
@@ -932,6 +994,10 @@ class Engine:
             detail="Installed files and runtime versions verified; operator kept release; functional acceptance pending" if j["functional_acceptance_pending"] else "Installed files and fresh runtime verified on recheck; no additional restart"
             if p["activation_evidence"]=="TARGET_RUNTIME_VERIFIED_RESTART_ACK_UNCERTAIN":
                 detail="Exact installed files and distinct fresh target runtimes verified; original restart acknowledgement remains uncertain; operator kept files; no additional restart"
+            if p["activation_evidence"].startswith("DAIKIN_POST_SETUP_VERIFIED_"):
+                detail="Exact Daikin files and disconnected read-only config entry verified; operator kept setup; physical commissioning separate; no additional restart"
+                if p["activation_evidence"].endswith("ACK_UNCERTAIN"):detail+="; restart acknowledgement remains uncertain"
+                j["automatic_verification"]={"status":"VERIFIED","attempts":(j.get("automatic_verification") or {}).get("attempts",0),"last_checked":utc(),"reason":None}
             self._write(j,"COMPLETED",detail)
             return self.public_journal()
 
