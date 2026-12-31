@@ -387,7 +387,7 @@ def dependency_versions(dep):
     """Explicitly reviewed exact version alternatives; never infer semver compatibility."""
     return {dep["required_version"],*dep.get("compatible_versions",[])}
 
-def build_plan(entries,installed,core,selected=None):
+def build_plan(entries,installed,core,selected=None,*,resolve_consumers=False,dependency_warnings=None):
     """Approved stable updates of existing exact release only; explicit dependency closure."""
     targets={}
     choices={}
@@ -395,6 +395,16 @@ def build_plan(entries,installed,core,selected=None):
         reasons=eligible(e,installed.get(e["domain"],{}),core)
         if not reasons: choices.setdefault(e["domain"],[]).append(ident)
     explicitly_selected=selected is not None
+    advisory=explicitly_selected and dependency_warnings is not None
+    def dependency(condition,code,message):
+        if condition:return True
+        if not advisory:raise Rejected(code,message)
+        warning=message.replace("Safety block: ","Warning: ",1).replace("Review the catalogue; do not bypass this gate.","Review the dependency before restarting.")
+        if warning not in dependency_warnings:dependency_warnings.append(warning)
+        return False
+    def ordinary_candidate(ident):
+        e=entries[ident]
+        return not (e.get("first_install") or e.get("unconfigured_install") or is_local_baseline(installed.get(e["domain"],{})) or any(is_local_baseline(installed.get(dep["domain"],{})) for dep in e["dependencies"]))
     if selected is None:
         # Never include drift or first-install releases in bulk updates.
         selected=[ids[0] for ids in choices.values() if len(ids)==1 and not entries[ids[0]].get("first_install") and not entries[ids[0]].get("unconfigured_install") and not is_local_baseline(installed.get(entries[ids[0]]["domain"],{})) and not any(is_local_baseline(installed.get(dep["domain"],{})) for dep in entries[ids[0]]["dependencies"])]
@@ -414,7 +424,7 @@ def build_plan(entries,installed,core,selected=None):
         for dep in e["dependencies"]:
             dd=dep["domain"]; dv=dep["required_version"]; accepted=dependency_versions(dep)
             if dd in targets:
-                require(entries[targets[dd]]["manifest_version"] in accepted,"DEPENDENCY_CONFLICT",
+                dependency(entries[targets[dd]]["manifest_version"] in accepted,"DEPENDENCY_CONFLICT",
                         "Safety block: "+domain+" requires "+dd+" "+"/".join(sorted(accepted))+
                         "; selected "+entries[targets[dd]]["manifest_version"]+". Choose compatible versions together.")
                 close(dd,path+[domain])
@@ -423,12 +433,36 @@ def build_plan(entries,installed,core,selected=None):
                 continue
             else:
                 candidates=[ident for ident in choices.get(dd,[]) if entries[ident]["manifest_version"] in accepted]
-                require(len(candidates)==1,"DEPENDENCY_UNAVAILABLE",
+                if resolve_consumers and len(candidates)>1:
+                    candidates=[max(candidates,key=lambda i:version(entries[i]["manifest_version"]))]
+                if not dependency(len(candidates)==1,"DEPENDENCY_UNAVAILABLE",
                         "Safety block: "+domain+" requires "+dd+" "+"/".join(sorted(accepted))+
                         "; installed "+(str(installed.get(dd,{}).get("installed_version") or "absent or unknown") if re.fullmatch(r"[0-9.]{1,32}",str(installed.get(dd,{}).get("installed_version"))) else "absent or unknown")+
-                        ". No unique eligible companion release. Review the catalogue; do not bypass this gate.")
+                        ". No unique eligible companion release. Review the catalogue; do not bypass this gate."):continue
                 targets[dd]=candidates[0];close(dd,path+[domain])
     for d in list(targets): close(d,[])
+    if resolve_consumers:
+        # Updating a provider can need its existing consumers upgraded too.
+        # Find a unique newest compatible ordinary release and expose it in
+        # the exact plan. Never replace an explicitly selected target.
+        for _ in range(50):
+            added=False
+            for domain,row in installed.items():
+                if domain in targets or baseline_id(row) is None:continue
+                base=entries.get(baseline_id(row))
+                if not base:continue
+                related=[dep for dep in base["dependencies"] if dep["domain"] in targets and entries[targets[dep["domain"]]]["manifest_version"] not in dependency_versions(dep)]
+                if not related:continue
+                candidates=[i for i in choices.get(domain,[]) if ordinary_candidate(i) and all(entries[targets[dep["domain"]]]["manifest_version"] in dependency_versions(dep) for dep in entries[i]["dependencies"] if dep["domain"] in targets)]
+                if not candidates:continue
+                # Highest reviewed version that accepts all selected providers.
+                candidate=max(candidates,key=lambda i:version(entries[i]["manifest_version"]))
+                targets[domain]=candidate;close(domain,[]);added=True
+            if not added:break
+        require(len(targets)<=50,"SELECTION_INVALID")
+    if resolve_consumers:
+        if advisory:dependency_warnings.clear()
+        for d in list(targets):close(d,[])
     controlled=[ident for ident in targets.values() if entries[ident].get("first_install") or entries[ident].get("unconfigured_install")]
     if controlled:
         require(explicitly_selected and set(targets.values())==set(selected),"FIRST_INSTALL_SINGLE_ONLY",
@@ -447,7 +481,7 @@ def build_plan(entries,installed,core,selected=None):
         if not e: continue
         for dep in e["dependencies"]:
             if dep["domain"] in targets:
-                require(entries[targets[dep["domain"]]]["manifest_version"] in dependency_versions(dep),"INSTALLED_CONSUMER_DEPENDENCY_CONFLICT",
+                dependency(entries[targets[dep["domain"]]]["manifest_version"] in dependency_versions(dep),"INSTALLED_CONSUMER_DEPENDENCY_CONFLICT",
                         "Safety block: An installed consumer does not accept this update. "+domain+" "+e["manifest_version"]+" requires "+dep["domain"]+" "+
                         "/".join(sorted(dependency_versions(dep)))+"; selected "+entries[targets[dep["domain"]]]["manifest_version"]+
                         ". Select a compatible consumer release alongside it if available, then preview together.")
@@ -483,9 +517,10 @@ def review_batch_choices(entries,installed,core):
         return bool(e.get("first_install") or e.get("unconfigured_install") or
                     is_local_baseline(installed.get(e["domain"],{})) or
                     any(is_local_baseline(installed.get(dep["domain"],{})) for dep in e["dependencies"]))
-    def review(ids):
+    def review(ids,advisory=False):
         try:
-            plan=build_plan(entries,installed,core,ids)
+            warnings=[] if advisory else None
+            plan=build_plan(entries,installed,core,ids,resolve_consumers=True,dependency_warnings=warnings)
             # Mirror the conservative unknown reverse-consumer gate in the
             # activation review using only cached inventory metadata.
             domains={entries[i]["domain"] for i in plan}
@@ -495,21 +530,22 @@ def review_batch_choices(entries,installed,core):
                     candidates=[e for e in entries.values() if e["domain"]==d and
                                 version(e["manifest_version"])==version(row.get("installed_version"))]
                 except Rejected:candidates=[e for e in entries.values() if e["domain"]==d]
-                require(not any(dep["domain"] in domains for e in candidates for dep in e["dependencies"]),
-                        "INSTALLED_CONSUMER_DEPENDENCY_UNPROVEN")
-            return plan,None,None
-        except Rejected as exc:return [],str(exc),getattr(exc,"explanation",None)
+                if any(dep["domain"] in domains for e in candidates for dep in e["dependencies"]):
+                    if advisory:warnings.append("Warning: installed consumer "+d+" has unverified dependency metadata.")
+                    else:raise Rejected("INSTALLED_CONSUMER_DEPENDENCY_UNPROVEN")
+            return plan,None,None,warnings or []
+        except Rejected as exc:return [],str(exc),getattr(exc,"explanation",None),[]
     for ident in eligible_ids:
-        plan,reason,explanation=review([ident])
-        individual[ident]={"ids":plan,"reason":reason,"explanation":explanation}
+        plan,reason,explanation,warnings=review([ident],advisory=True)
+        individual[ident]={"ids":plan,"reason":reason,"explanation":explanation,"warnings":warnings}
         if controlled(ident):
             excluded[ident]="EXPLICIT_REVIEW_REQUIRED"
-        elif len(choices[entries[ident]["domain"]])!=1:
-            excluded[ident]="MULTIPLE_ELIGIBLE_RELEASES"
+        elif ident!=max(choices[entries[ident]["domain"]],key=lambda i:version(entries[i]["manifest_version"])):
+            excluded[ident]="OLDER_ELIGIBLE_RELEASE"
         else:ordinary.append(ident)
     ordinary_set=set(ordinary)
     def automatic_review(ids):
-        plan,reason,_=review(ids)
+        plan,reason,_,_=review(ids)
         if reason:return [],reason
         if not set(plan)<=ordinary_set:return [],"AUTOMATIC_DEPENDENCY_REQUIRES_EXPLICIT_REVIEW"
         return plan,None

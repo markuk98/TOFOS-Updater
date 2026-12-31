@@ -138,7 +138,10 @@ class TransactionLock(unittest.TestCase):
             fixture.sup.runtime_probe=lambda e,cfg,not_before=None,review_not_ready=False:probe(e,cfg,not_before,False)
             p=fixture.engine.preview([fixture.a1[0]["id"],b1[0]["id"]],auto_restart=True)
             result=fixture.engine.apply(p["plan_hash"],p["ids"],auto_restart=True)
-            self.assertEqual(result["phase"],"DEGRADED")
+            self.assertEqual(result["phase"],"COMPLETED")
+            self.assertTrue(result["runtime_unverified"])
+            j=fixture.engine.read();j.pop("runtime_unverified",None);j.pop("activation_evidence",None)
+            fixture.engine._write(j,"DEGRADED","Legacy updater journal awaiting functional review")
             fixture.sup.runtime_probe=probe
             ctl=Controller(fixture.engine);ctl.message="Completed";page=ctl.render().decode()
             top=page.split('class="selection-lock',1)[1].split('</div>',1)[0]

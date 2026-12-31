@@ -153,7 +153,7 @@ class Engine:
         try:j=self.read()
         except Exception:return {"phase":"MANUAL_RECOVERY","detail":"JOURNAL_INVALID"}
         if j is None:return None
-        return {k:j.get(k) for k in ("id","phase","detail","updated","events","versions","rollback_probes","trial","auto_restart","pending_since","restarts","functional_acceptance_pending","activation_evidence","automatic_verification","runtime_warnings")}
+        return {k:j.get(k) for k in ("id","phase","detail","updated","events","versions","rollback_probes","trial","auto_restart","pending_since","restarts","functional_acceptance_pending","activation_evidence","automatic_verification","runtime_warnings","dependency_warnings","runtime_unverified")}
     def _write(self,j,phase,detail):
         j["phase"]=phase;j["detail"]=detail;j["updated"]=utc()
         j.setdefault("events",[]).append({"utc":j["updated"],"phase":phase,"detail":detail})
@@ -235,23 +235,27 @@ class Engine:
                 "source_repository":base.get("source_repo",REPO),
                 "release_identity":hash_bytes(canonical(release_identity(base)))}
 
-    def _dependency_review(self,ids,installed):
+    def _dependency_review(self,ids,installed,*,advisory=False):
         """Build selected graph and exact direct/reverse evidence, no writes."""
         targets={self.entries[i]["domain"]:self.entries[i] for i in ids}
         selected={d:{"release_id":e["id"],"dependencies":self._dependency_graph(e),
                      "source_root":e["source_root"]} for d,e in targets.items()}
-        external={}
+        external={};warnings=[]
+        def dep_check(condition,code,consumer,provider,accepted,observed,row=None):
+            if condition:return
+            if not advisory:raise Rejected(code)
+            record={"code":code,"consumer":consumer,"provider":provider,"accepted":sorted(accepted),"observed":observed}
+            if row is not None:record["inventory"]={k:row.get(k) for k in ("state","installed_version","fingerprint")}
+            if record not in warnings:warnings.append(record)
         for d,e in targets.items():
             for dep in e["dependencies"]:
                 dd=dep["domain"];accepted=dependency_versions(dep)
                 if dd in targets:
-                    require(targets[dd]["manifest_version"] in accepted,
-                            "PENDING_DEPENDENCY_SELECTED_CONFLICT:"+dd)
+                    dep_check(targets[dd]["manifest_version"] in accepted,"PENDING_DEPENDENCY_SELECTED_CONFLICT:"+dd,d,dd,accepted,targets[dd]["manifest_version"])
                     continue
                 row=installed.get(dd,{})
-                require(baseline_id(row) in {dd+"@"+v for v in accepted},
-                        "PENDING_DEPENDENCY_CHANGED:"+dd)
-                if dd not in external:external[dd]=self._dependency_identity(dd,row)
+                dep_check(baseline_id(row) in {dd+"@"+v for v in accepted},"PENDING_DEPENDENCY_CHANGED:"+dd,d,dd,accepted,row.get("installed_version"),row)
+                if dd not in external and baseline_id(row) in self.entries:external[dd]=self._dependency_identity(dd,row)
         reverse={}
         for domain,row in installed.items():
             if domain in targets or row.get("state")=="ABSENT":continue
@@ -263,16 +267,17 @@ class Engine:
                     candidates=[e for e in self.entries.values() if e["domain"]==domain and
                                 version(e["manifest_version"])==version(row.get("installed_version"))]
                 except Rejected:candidates=[e for e in self.entries.values() if e["domain"]==domain]
-                require(not any(dep["domain"] in targets for e in candidates for dep in e["dependencies"]),
-                        "PENDING_DEPENDENCY_REVERSE_UNPROVEN:"+domain)
+                for dd in sorted({dep["domain"] for e in candidates for dep in e["dependencies"] if dep["domain"] in targets}):
+                    dep_check(False,"PENDING_DEPENDENCY_REVERSE_UNPROVEN:"+domain,domain,dd,[],targets[dd]["manifest_version"],row)
                 continue
             related={dd:graph for dd,graph in self._dependency_graph(base).items() if dd in targets}
             if not related:continue
             for dd,dep in related.items():
-                require(targets[dd]["manifest_version"] in dependency_versions(dep),
-                        "PENDING_DEPENDENCY_REVERSE_CONFLICT:"+domain)
+                dep_check(targets[dd]["manifest_version"] in dependency_versions(dep),"PENDING_DEPENDENCY_REVERSE_CONFLICT:"+domain,domain,dd,dependency_versions(dep),targets[dd]["manifest_version"])
             reverse[domain]={"identity":self._dependency_identity(domain,row),"dependencies":related}
-        return {"schema":1,"targets":selected,"external":external,"reverse":reverse}
+        result={"schema":1,"targets":selected,"external":external,"reverse":reverse}
+        if warnings:result["warnings"]=sorted(warnings,key=lambda x:(x["code"],x["consumer"],x["provider"]))
+        return result
 
     @staticmethod
     def _new_reverse_rollback_compatible(domain,record,j):
@@ -295,7 +300,7 @@ class Engine:
             row=self.installed.get(o["domain"],{})
             require(row.get("state")=="MATCHED" and row.get("match_id")==o["release_id"],
                     "PENDING_DEPENDENCY_TARGET_UNPROVEN:"+o["domain"])
-        current=self._dependency_review(selected,self.installed)
+        current=self._dependency_review(selected,self.installed,advisory=bool(j.get("dependency_review",{}).get("warnings")))
         if "dependency_review" not in j:
             # Legacy V1.20 pending journals lack reviewed fingerprints. Only
             # reconstruct an unchanged catalogue, unambiguous exact baseline
@@ -320,6 +325,7 @@ class Engine:
         require(isinstance(reviewed,dict) and reviewed.get("schema")==1 and
                 set(reviewed)==set(current) and isinstance(reviewed.get("reverse"),dict),
                 "PENDING_DEPENDENCY_REVIEW_INVALID")
+        require(reviewed.get("warnings")==current.get("warnings"),"PENDING_DEPENDENCY_WARNING_CHANGED")
         require(reviewed.get("targets")==current["targets"],"PENDING_DEPENDENCY_GRAPH_CHANGED")
         require(reviewed.get("external")==current["external"],"PENDING_DEPENDENCY_CHANGED")
         for domain,record in reviewed["reverse"].items():
@@ -396,7 +402,8 @@ class Engine:
             require(self.supervisor.runtime_probe(base,config)=="LOADED_VERSION_VERIFIED","CANARY_BASELINE_RUNTIME_NOT_VERIFIED")
             ids=[CANARY_TARGET]
         else:
-            ids=build_plan(self.entries,inst,core,selected)
+            advisory_warnings=[] if selected is not None else None
+            ids=build_plan(self.entries,inst,core,selected,resolve_consumers=True,dependency_warnings=advisory_warnings)
         controlled=[self.entries[i] for i in ids if self.entries[i].get("first_install") or self.entries[i].get("unconfigured_install")]
         if controlled:
             require(not auto_restart,"FIRST_INSTALL_EXPLICIT_RESTART_REQUIRED","Explicit review required for "+", ".join(x["domain"] for x in controlled)+". Turn off automatic HA restart and preview selected together; restart separately after review.")
@@ -438,7 +445,10 @@ class Engine:
         # Fingerprint every known catalogue domain, not merely selected dependants.
         plan={"catalogue":dict(self.catalogue),"core":core,"ids":ids,"installed":inst,"managed_domains":sorted(self.allowed),"versions":versions,"auto_restart":auto_restart}
         if canary:plan["trial"]="CANARY"
-        else:plan["dependency_review"]=self._dependency_review(ids,inst)
+        else:
+            plan["dependency_review"]=self._dependency_review(ids,inst,advisory=selected is not None)
+            if plan["dependency_review"].get("warnings"):
+                plan["dependency_warnings"]=plan["dependency_review"]["warnings"]
         return dict(plan,plan_hash=hash_bytes(canonical(plan)),runtime_warnings=warnings)
     def download_only(self,ident):
         require(self.catalogue is not None,"SYNC_REQUIRED")
@@ -495,7 +505,9 @@ class Engine:
             j={"schema":1,"id":uuid.uuid4().hex,"plan_hash":plan_hash,"catalogue":plan["catalogue"],"core":plan["core"],
                "owners":owners,"versions":plan["versions"],"restarts":0,"events":[],"created":utc(),"auto_restart":auto_restart,"runtime_warnings":runtime_warnings}
             if canary:j["trial"]="CANARY";require(canary_journal(j),"CANARY_JOURNAL_SCOPE_INVALID")
-            else:j["dependency_review"]=plan["dependency_review"]
+            else:
+                j["dependency_review"]=plan["dependency_review"]
+                if plan.get("dependency_warnings"):j["dependency_warnings"]=plan["dependency_warnings"]
             work=self.work/j["id"];private=self.trans/j["id"]
             self._write(j,"PREPARING","Downloading and backing up all selected components")
             try:
@@ -803,6 +815,17 @@ class Engine:
                     j["activation_evidence"]="TARGET_RUNTIME_VERIFIED_RESTART_ACK_UNCERTAIN"
                     detail+="; restart response uncertain (fresh target versions verified)"
                 self._write(j,"COMPLETED",detail)
+            elif allow_auto_rollback and cfg.get("version")==j["core"] and disk_ok and j.get("config_verified_at") and j.get("trial")!="CANARY" and all(not o.get("unconfigured_install") and not o.get("first_install") for o in j["owners"]):
+                # The restart was accepted and Core is normally running. Exact
+                # file installs are complete even if a CC failed to report a
+                # matching runtime. Preserve that as a warning, not proof.
+                try:self._pending_files(j)
+                except (Rejected,OSError):self._write(j,"DEGRADED","Installed files or backup no longer verified; review")
+                else:
+                    j["activation_evidence"]="RESTART_ACCEPTED_FILES_VERIFIED_RUNTIME_UNCONFIRMED"
+                    j["functional_acceptance_pending"]={d:v for d,v in probes.items() if v.startswith("LOADED_VERSION_NOT_READY:")}
+                    j["runtime_unverified"]={d:v for d,v in probes.items() if not self._runtime_identity_verified(v)}
+                    self._write(j,"COMPLETED","Core running after accepted restart; exact installed files verified; component runtime warnings remain")
             else:self._write(j,"DEGRADED","Core running; one or more versions, restart outcome or files not verified; review")
             return
         if allow_auto_rollback and state in ("UNAVAILABLE","RECOVERY"):
@@ -1096,6 +1119,42 @@ class Engine:
             self._write(j,"ROLLED_BACK","Exact original files and running versions verified; operator accepted restored originals; no additional restart")
             return self.public_journal()
 
+    def keep_files_warning_preview(self):
+        """A journal-only escape from a verified files-only install.
+        No restart, no runtime-health claim, no restoration.
+        """
+        j=self.read()
+        require(self.enable_apply and j and j.get("phase") in ("DEGRADED","MANUAL_RECOVERY") and j.get("trial")!="CANARY","NO_FILES_WARNING_REVIEW")
+        require(j.get("restarts")==1 and bool(j.get("owners")) and all(not o.get("unconfigured_install") and not o.get("first_install") and not o.get("original_absent") for o in j["owners"]),"FILES_WARNING_REVIEW_UNSUPPORTED")
+        phases=[e.get("phase") for e in j.get("events",[])]
+        require(phases.count("RESTART_REQUESTED")==1 and not any(p in ("ROLLBACK_REQUIRED","ROLLING_BACK","RESTORED","ROLLBACK_RESTART_REQUESTED","ROLLBACK_RESTART_ACCEPTED","ROLLED_BACK") for p in phases),"FILES_WARNING_REVIEW_UNSUPPORTED")
+        try:
+            check=datetime.fromisoformat(j["config_verified_at"]);request=datetime.fromisoformat(j["restart_requested_at"])
+            require(check.tzinfo is not None and request.tzinfo is not None and check<=request<=datetime.now(timezone.utc),"FILES_WARNING_REVIEW_UNSUPPORTED")
+        except (KeyError,ValueError,TypeError):raise Rejected("FILES_WARNING_REVIEW_UNSUPPORTED") from None
+        self._pending_files(j)
+        state,cfg=self.supervisor.health()
+        require(state=="RUNNING" and self.supervisor.migration() is False and cfg.get("version")==j["core"],"CORE_NOT_READY_OR_MIGRATION")
+        probes={o["domain"]:self._installation_probe(o["target_probe"],cfg,j["restart_requested_at"]) for o in j["owners"]}
+        plan={"id":j["id"],"core":j["core"],"versions":j["versions"],"activation_evidence":"OPERATOR_ACCEPTED_FILES_RESTART_UNCONFIRMED",
+              "action":"Keep exact installed files and unlock with runtime warnings; no restart or file changes",
+              "files":{o["domain"]:o["target_identity"] for o in j["owners"]}}
+        return dict(plan,plan_hash=hash_bytes(canonical(plan)),probes=probes)
+
+    def keep_files_warning(self,plan_hash):
+        with self.lock():
+            p=self.keep_files_warning_preview()
+            require(p["plan_hash"]==plan_hash,"STALE_DEGRADED_REVIEW")
+            require(self.supervisor.check()=="PASS","CONFIGURATION_NOT_VERIFIED")
+            p=self.keep_files_warning_preview()
+            require(p["plan_hash"]==plan_hash,"STALE_DEGRADED_REVIEW")
+            j=self.read();j["rollback_probes"]=p["probes"]
+            j["activation_evidence"]=p["activation_evidence"]
+            j["runtime_unverified"]={d:r for d,r in p["probes"].items() if not self._runtime_identity_verified(r)}
+            j["functional_acceptance_pending"]={d:r for d,r in p["probes"].items() if r.startswith("LOADED_VERSION_NOT_READY:")}
+            self._write(j,"COMPLETED","Operator accepted exact files and backup with restart/runtime verification warning; Core running and configuration passed; no additional restart")
+            return self.public_journal()
+
     def recovery_preview(self):
         """Find the safe evidence-supported resolution; never clear blindly."""
         j=self.read()
@@ -1105,8 +1164,12 @@ class Engine:
             except Rejected as target:
                 try:return {"kind":"restore_accept",**self.restored_original_preview()}
                 except Rejected as original:
-                    raise Rejected("RECOVERY_NOT_VERIFIED", "Safety block: recovery cannot be accepted yet. Target check: "+str(target)+". Original check: "+str(original)+". No file changes or restart; copy this error and review the journal.") from None
-        return {"kind":"restore_accept",**self.restored_original_preview()}
+                    try:return {"kind":"keep_files_warning",**self.keep_files_warning_preview()}
+                    except Rejected as warning:
+                        raise Rejected("RECOVERY_NOT_VERIFIED", "Safety block: recovery cannot be accepted yet. Target check: "+str(target)+". Original check: "+str(original)+". File warning review: "+str(warning)+". No file changes or restart; copy this error and review the journal.") from None
+        try:return {"kind":"restore_accept",**self.restored_original_preview()}
+        except Rejected:
+            return {"kind":"keep_files_warning",**self.keep_files_warning_preview()}
 
     def rollback_preview(self):
         j=self.read()

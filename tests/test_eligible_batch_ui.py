@@ -67,8 +67,9 @@ class EligibleUITests(unittest.TestCase):
         ctl,page=self.view()
         choices=review_batch_choices(ctl.engine.entries,ctl.engine.installed,ctl.engine.core)
         self.assertEqual(choices["ids"],[self.a1[0]["id"],b1[0]["id"]])
-        self.assertEqual(choices["individual"][self.a1[0]["id"]]["reason"],"INSTALLED_CONSUMER_DEPENDENCY_CONFLICT")
-        self.assertIn("Compatible only within the eligible group",page)
+        self.assertIsNone(choices["individual"][self.a1[0]["id"]]["reason"])
+        self.assertEqual(choices["individual"][self.a1[0]["id"]]["ids"],choices["ids"])
+        self.assertIn("Preview also includes",page)
         self.assertEqual(self.check_ids(page),set(choices["ids"]))
         ctl.post({"csrf":[ctl.csrf],"action":["preview_all"]})
         self.assertEqual(ctl.preview["ids"],choices["ids"])
@@ -87,14 +88,14 @@ class EligibleUITests(unittest.TestCase):
         self.assertEqual(ctl.preview["ids"],[c1[0]["id"]])
         self.assertEqual(self.sup.restarts,0)
 
-    def test_ambiguous_versions_explicit_only(self):
+    def test_newest_eligible_version_selected(self):
         a2=f.release(f.A,"1.0.2","1.0.0");self.add(a2)
         ctl,page=self.view()
-        self.assertEqual(self.check_ids(page),set())
-        self.assertNotIn('id="select-all-eligible"',page)
-        self.assertIn("More than one eligible version",page)
+        self.assertEqual(self.check_ids(page),{a2[0]["id"]})
+        self.assertIn('id="select-all-eligible"',page)
+        self.assertIn("An older release remains available",page)
         self.assertIn('value="'+self.a1[0]["id"]+'" data-batch-eligible="no"',page)
-        self.assertIn('value="'+a2[0]["id"]+'" data-batch-eligible="no"',page)
+        self.assertIn('value="'+a2[0]["id"]+'" data-batch-eligible="yes"',page)
 
     def test_incompatible_reverse_not_auto_selected(self):
         self.b0[0]["dependencies"]=[{"domain":f.A,"required_version":"1.0.0"}]
@@ -103,7 +104,7 @@ class EligibleUITests(unittest.TestCase):
         ctl,page=self.view()
         self.assertEqual(self.check_ids(page),{c1[0]["id"]})
         self.assertIn("An installed consumer does not accept this update",page)
-        self.assertIn("card-blocked",dict(Page(page).cards)["cc-"+f.A])
+        self.assertIn("card-review",dict(Page(page).cards)["cc-"+f.A])
         self.assertLess(page.index('id="cc-'+f.C+'"'),page.index('id="cc-'+f.A+'"'))
         ctl.post({"csrf":[ctl.csrf],"action":["preview_all"]})
         self.assertEqual(ctl.preview["ids"],[c1[0]["id"]])

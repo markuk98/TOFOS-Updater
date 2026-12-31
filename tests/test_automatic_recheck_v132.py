@@ -41,7 +41,9 @@ def test_auto_accepted_runtime_delayed(self):
         v=normal(e,cfg,not_before)
         return 'NOT_READY' if e['runtime_version']=='1.0.1' else v
     self.supervisor.runtime_probe=probe
-    self.assertEqual(self.run_apply()['phase'],'DEGRADED')
+    r=self.run_apply();self.assertEqual(r['phase'],'COMPLETED');self.assertTrue(r['runtime_unverified'])
+    j=self.engine.read();j.pop("runtime_unverified",None);j.pop("activation_evidence",None)
+    self.engine._write(j,"DEGRADED","Legacy updater journal awaiting runtime review")
     result=self.engine.automatic_recheck();self.assertEqual(result['phase'],'DEGRADED');self.assertEqual(result['automatic_verification']['status'],'WAITING')
     age(self);self.supervisor.runtime_probe=normal
     self.assertEqual(self.engine.automatic_recheck()['phase'],'COMPLETED')

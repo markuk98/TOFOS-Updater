@@ -384,7 +384,9 @@ def dock_status(message,job_label,running,preview,j,scheduled,copy_error,selecti
     if phase in ("DEGRADED","MANUAL_RECOVERY"):
         return "error","Recovery required",j.get("detail") or "Review installed version",message
     if phase=="RESTART_PENDING":return "waiting","Restart pending","Review or cancel the pending update",j.get("detail") or message
-    if phase=="COMPLETED" and (j.get("functional_acceptance_pending") or j.get("activation_evidence")=="TARGET_RUNTIME_VERIFIED_RESTART_ACK_UNCERTAIN"):
+    if phase=="COMPLETED" and j.get("runtime_unverified"):
+        return "waiting","Complete with warnings","Files verified; runtime not fully verified",j.get("detail") or message
+    if phase=="COMPLETED" and (j.get("dependency_warnings") or j.get("functional_acceptance_pending") or j.get("activation_evidence") in ("TARGET_RUNTIME_VERIFIED_RESTART_ACK_UNCERTAIN","OPERATOR_ACCEPTED_FILES_RESTART_UNCONFIRMED")):
         return "waiting","Complete with warnings","Files and versions verified; review warnings",j.get("detail") or message
     if phase=="ABORTED" and message in ("Completed","ABORTED"):
         return "error","Update stopped",job_label or "See transaction",j.get("detail") or message
@@ -497,7 +499,7 @@ class Controller:
             if action=="preview_recovery":
                 self._invalidate()
                 self.job_label="Review recovery";self.preview=self.engine.recovery_preview()
-                self.preview_token=secrets.token_urlsafe(32);self.preview_at=time.monotonic();self.message="Evidence verified. Review and accept the exact installed version without restarting.";return
+                self.preview_token=secrets.token_urlsafe(32);self.preview_at=time.monotonic();self.message="Exact files verified; review remaining restart/runtime warnings." if self.preview["kind"]=="keep_files_warning" else "Evidence verified. Review and accept the exact installed version without restarting.";return
             if action=="preview_keep_degraded":
                 self._invalidate()
                 self.job_label="Review installed version";self.preview={"kind":"keep",**self.engine.degraded_preview()}
@@ -562,6 +564,7 @@ class Controller:
                     require("auto_restart" not in params,"RESTART_POLICY_INVALID")
                 self._invalidate()
                 if p["kind"]=="keep":self.background(lambda:self.engine.keep_degraded(p["plan_hash"]),"Accept verified installation")
+                elif p["kind"]=="keep_files_warning":self.background(lambda:self.engine.keep_files_warning(p["plan_hash"]),"Keep files with warnings")
                 elif p["kind"]=="restore_accept":self.background(lambda:self.engine.accept_restored_originals(p["plan_hash"]),"Accept restored originals")
                 elif p["kind"]=="rollback":self.background(lambda:self.engine.rollback(p["plan_hash"]),"Rollback")
                 elif p["kind"]=="pending":self.background(lambda:self.engine.pending_action(p["plan_hash"],p["action"]),"Restart HA" if p["action"]=="restart" else "Cancel pending update")
@@ -596,7 +599,7 @@ class Controller:
             s=['<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>TOFOS Updater</title><style>',CSS,'</style>']
             if self.running:s.append('<meta http-equiv="refresh" content="4">')
             elif scheduled:s.append('<meta http-equiv="refresh" content="15">')
-            s.append('</head><body><main><h1>TOFOS Updater · V1.36</h1><p class="muted">Private, version-pinned custom components</p><div class="layout"><section class="inventory">')
+            s.append('</head><body><main><h1>TOFOS Updater · V1.37</h1><p class="muted">Private, version-pinned custom components</p><div class="layout"><section class="inventory">')
             s.append('<div class="panel"><b>Core:</b> '+esc(v.get("core_version") or "Not checked")+' · <span class="'+('good' if v.get("core_health")=="RUNNING" else "warn")+'">'+esc(v.get("core_health"))+'</span><br><b>Mode:</b> '+('Writes enabled; approved releases only' if v.get("apply_enabled") else '<span class="warn">Read-only / file verification</span>'))
             if not self.running:
                 s.append(form("sync","Sync catalogue"))
@@ -644,6 +647,7 @@ class Controller:
                 if r["reasons"]:return "blocked"
                 if r.get("first_install") or r.get("unconfigured_install") or r.get("local_baseline") or r.get("local_dependencies"):
                     return "review"
+                if individual.get(r["id"],{}).get("warnings"):return "review"
                 if r["id"] in auto_ids or individual.get(r["id"],{}).get("ids"):return "eligible"
                 return "blocked"
             def card_kind(rows):
@@ -740,6 +744,8 @@ class Controller:
                     if controlled:s.append('<p class="restart-banner"><b>Manual restart required.</b> This plan includes a first/files-only installation or local file differences. Confirm the files below, then press Restart HA when installation finishes. No automatic restart will occur.</p>')
                     else:s.append('<p class="muted"><b>Restart choice:</b> use the checkbox beside the final confirmation. Checked = automatic restart after configuration passes; unchecked = manual restart.</p>')
                 if p["kind"]=="apply":
+                    for warning in p.get("dependency_warnings",[]):
+                        s.append('<p class="warn"><b>Dependency warning:</b> '+esc(warning["consumer"])+' expects '+esc(warning["provider"])+' '+esc("/".join(warning["accepted"]) or "unverified")+'; selected or installed '+esc(warning["observed"] or "absent")+'. You can confirm this exact batch; the affected component may not load or operate correctly.</p>')
                     for domain,warning in p.get("runtime_warnings",{}).items():
                         s.append('<p class="warn"><b>'+esc(domain)+'</b>: current runtime version verified, functional warning '+esc(warning.split(":",1)[-1])+'. Continuing is allowed; a running trial may be interrupted by restart.</p>')
                 technical='<pre>'+rowtext({k:p[k] for k in p if k in ("versions","core","plan_hash","action","ids","probes","activation_evidence")})+'</pre>'
@@ -764,6 +770,8 @@ class Controller:
                 elif p["kind"]=="pending":s.append('<p>'+('Restart HA once after rechecking pending files and configuration.' if p["action"]=="restart" else 'Restore verified original files without a restart if original runtime is still verified.')+'</p>')
                 elif p["kind"]=="restore_accept":
                     s.append('<p class="good"><b>Original files and running versions verified.</b> Accepting records the restored baseline and unlocks selection, without moving files or restarting. Backups and journal are retained.</p>')
+                elif p["kind"]=="keep_files_warning":
+                    s.append('<p class="warn"><b>Exact installed files and backup verified.</b> Runtime or restart identity remains unconfirmed. Accept and unlock without changing anything or restarting. This does not confirm that the new version is running.</p>')
                 elif p["kind"]=="keep":
                     s.append('<p class="warn">Keep the verified installed files without another restart. Any NOT_READY status remains a functional issue; this will not claim that the integration is healthy. Exact backups remain intact.</p>')
                     if str(p.get("activation_evidence","")).startswith("DAIKIN_POST_SETUP_VERIFIED_"):s.append('<p class="good">Daikin exact files and disconnected read-only configuration entry verified. Keep this setup without restarting. Physical commissioning remains separate; no successful restart acknowledgement is invented.</p>')
@@ -774,6 +782,7 @@ class Controller:
                 trial_rollback=p["kind"]=="rollback" and j and j.get("trial")=="CANARY"
                 can_confirm=bool(v.get("apply_enabled") and not trial_rollback and (p["kind"]=="rollback" or p.get("ids")))
                 if p["kind"]=="keep":can_confirm=bool(j and j.get("phase")=="DEGRADED" and v.get("apply_enabled"))
+                if p["kind"]=="keep_files_warning":can_confirm=bool(j and j.get("phase") in ("DEGRADED","MANUAL_RECOVERY") and v.get("apply_enabled"))
                 if p["kind"]=="restore_accept":can_confirm=bool(j and j.get("phase") in ("DEGRADED","MANUAL_RECOVERY") and v.get("apply_enabled"))
                 if p["kind"]=="pending":can_confirm=bool(j and j.get("trial")!="CANARY" and v.get("apply_enabled"))
                 if can_confirm and p["kind"]=="pending" and p["action"]=="restart":
@@ -783,7 +792,7 @@ class Controller:
                     s.append('</dialog>')
                 else:
                     if can_confirm:
-                        label="Accept restored originals & unlock" if p["kind"]=="restore_accept" else "Keep installed files" if p["kind"]=="keep" else "Confirm install" if p["kind"]=="apply" and any(x.get("original_absent") for x in p["versions"]) else "Confirm exact plan"
+                        label="Accept restored originals & unlock" if p["kind"]=="restore_accept" else "Keep files with warnings & unlock" if p["kind"]=="keep_files_warning" else "Keep installed files" if p["kind"]=="keep" else "Confirm install" if p["kind"]=="apply" and any(x.get("original_absent") for x in p["versions"]) else "Confirm exact plan"
                         content='<input type="hidden" name="confirmation" value="'+esc(self.preview_token)+'">'
                         if p["kind"]=="apply":
                             manual=any(x.get("first_install") or x.get("unconfigured_install") or x.get("local_baseline") or x.get("local_dependencies") for x in p["versions"])
@@ -812,6 +821,7 @@ class Controller:
                 "LOCAL_VERSION_INVALID":"Installed version could not be read.",
                 "EXPLICIT_REVIEW_REQUIRED":"First installation, files-only or local file differences require explicit review and restart.",
                 "MULTIPLE_ELIGIBLE_RELEASES":"More than one eligible version; choose an exact release manually.",
+                "OLDER_ELIGIBLE_RELEASE":"An older release remains available for explicit review.",
                 "AUTOMATIC_DEPENDENCY_REQUIRES_EXPLICIT_REVIEW":"A required dependency is not eligible for automatic selection; select the exact group manually.",
                 "DEPENDENCY_UNAVAILABLE":"Required dependency version is unavailable or ambiguous; review the exact dependency group.",
                 "DEPENDENCY_CONFLICT":"Selected releases require incompatible dependency versions.",
@@ -834,6 +844,9 @@ class Controller:
                     single=individual.get(r["id"],{});single_reason=single.get("reason")
                     kind=release_kind(r)
                     out+='<span class="'+('good' if kind=="eligible" else "warn")+'">'+('Approved for files-only install' if r.get("unconfigured_install") else 'Approved for individual first installation' if r.get("first_install") else 'Approved compatible update' if kind=="eligible" else 'Catalogue approval; explicit dependency review required')+'</span>'
+                    for warning in single.get("warnings",[]):out+='<p class="warn">'+esc(warning)+'</p>'
+                    companions=[i for i in single.get("ids",[]) if i!=r["id"]]
+                    if companions:out+='<p class="muted">Preview also includes '+esc(", ".join(companions))+'. All components appear in the final plan.</p>'
                     if r["id"] in auto_ids and single_reason:
                         out+='<p class="muted">Compatible only within the eligible group; select it with its required companions.</p>'
                     elif r["id"] not in auto_ids:
@@ -935,6 +948,8 @@ class Controller:
 
                 if j.get("phase")=="DEGRADED":s.append('<p class="'+('muted' if scheduled else 'warn')+'">'+('Automatic verification is pending; no additional restart.' if scheduled else 'Use Review installed version above or under the affected component before continuing. No further restart is required just to recheck.')+'</p>')
                 if j.get("functional_acceptance_pending"):s.append('<p class="warn">Functional acceptance remains pending: '+esc(j["functional_acceptance_pending"])+'</p>')
+                if j.get("dependency_warnings"):s.append('<p class="warn">Accepted dependency warnings remain: '+esc(j["dependency_warnings"])+'</p>')
+                if j.get("runtime_unverified"):s.append('<p class="warn">Installed files verified; component runtime not verified: '+esc(j["runtime_unverified"])+'</p>')
                 if j.get("phase")=="MANUAL_RECOVERY":s.append('<p class="warn">Stop. Backups and journal retained. Follow the out-of-band recovery guide; no restart loop.</p>')
             else:s.append('<p>No transaction yet.</p>')
             s.append('</div>')

@@ -4,7 +4,7 @@ These are NOT live HA/Supervisor tests.
 import sys, tempfile, unittest, copy, json, os, threading, urllib.request, urllib.parse, urllib.error, time
 from pathlib import Path
 from types import SimpleNamespace
-sys.path.insert(0,str(Path(__file__).resolve().parents[1]/"tofos_updater/updater"))
+sys.path.insert(0,str(Path(__file__).resolve().parents[1]/"app/tofos_updater/updater"))
 from catalog import *
 from transaction import Engine
 from server import Controller,Server
@@ -251,7 +251,9 @@ class UpdaterTests(unittest.TestCase):
         self.gh=FakeGH([a0,a1,b0,b1]);self.supervisor=FakeSupervisor(self.live);self.engine=self.new();self.engine.sync()
         with self.assertRaisesRegex(Rejected,"DEPENDENCY_CYCLE"):self.engine.preview([A+"@1.0.1"])
         self.gh.cat["releases"][3]["status"]="staging";self.engine.sync()
-        with self.assertRaisesRegex(Rejected,"DEPENDENCY_UNAVAILABLE"):self.engine.preview([A+"@1.0.1"])
+        p=self.engine.preview([A+"@1.0.1"])
+        self.assertEqual(p["ids"],[A+"@1.0.1"])
+        self.assertTrue(p["dependency_warnings"])
 
     def test_real_http_ingress_boundary_csrf_and_preview(self):
         ctl=Controller(self.engine)

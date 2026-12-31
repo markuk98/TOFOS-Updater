@@ -1,3 +1,8 @@
+## V1.37
+- Select latest eligible ordinary releases together; automatically include compatible installed consumers as well as required providers. A single selected component can resolve to the entire reviewed batch. Older releases remain available for deliberate review.
+- Unresolved declared dependency conflicts are amber warnings on an explicitly selected plan, not a refusal. Configuration check, pinned file/backup verification, source approval and explicit confirmation remain mandatory. Automatic bulk selection uses compatible plans only.
+- Accepted restart plus healthy Core and exact verified files completes with runtime warnings if a CC does not verify. For an interrupted/ambiguous restart, Review & unlock offers an exact-file/configuration-verified warning acceptance without another restart; it does not claim the target ran.
+
 ## V1.36
 - Distinguish exact running version/registration from functional health. Known NOT_READY versions can be updated with amber review warnings; current tests may be interrupted by restart. No operational function is declared healthy.
 - When Core returns and exact fresh target versions are verified, functional warnings do not lock future selection. If a restart acknowledgement is lost, distinct fresh target versions can independently establish activation. Keep file hashes, rollback backups, configuration checks and real dependency constraints mandatory.
