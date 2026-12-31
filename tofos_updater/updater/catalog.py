@@ -567,3 +567,28 @@ def review_batch_choices(entries,installed,core):
                 if set(selected)==before:break
         for ident in selected:excluded.pop(ident,None)
     return {"ids":selected,"individual":individual,"excluded":excluded}
+
+def operator_eligibility(entry,installed,core):
+    """Only actual release/file eligibility; no dependency or runtime policy."""
+    return [r for r in eligible(entry,installed,core) if r not in ("RUNTIME_VERSION_AND_HEALTH_PROBE_REQUIRED","UPDATER_UPDATE_REQUIRED","HA_VERSION_NOT_VERIFIED")]
+
+def operator_choices(entries,installed,core):
+    """No dependency planning or warning generation before selection."""
+    newest={}
+    for ident,e in entries.items():
+        if operator_eligibility(e,installed.get(e["domain"],{}),core) or e.get("first_install") or e.get("unconfigured_install"):continue
+        d=e["domain"]
+        if d not in newest or version(e["manifest_version"])>version(entries[newest[d]]["manifest_version"]):newest[d]=ident
+    return sorted(newest.values(),key=lambda i:(entries[i].get("install_order",0),entries[i]["domain"]))
+
+def operator_plan(entries,installed,core,selected):
+    """The operator's exact selections. Never add, remove or replace a release."""
+    require(isinstance(selected,list) and len(selected)==len(set(selected)) and len(selected)<=50,"SELECTION_INVALID")
+    domains=set()
+    for ident in selected:
+        e=entries.get(ident)
+        require(e is not None,"SELECTION_NOT_ELIGIBLE")
+        require(not operator_eligibility(e,installed.get(e["domain"],{}),core),"SELECTION_NOT_ELIGIBLE","Selected release cannot be installed: "+", ".join(operator_eligibility(e,installed.get(e["domain"],{}),core)))
+        require(e["domain"] not in domains,"TWO_RELEASES_ONE_DOMAIN")
+        domains.add(e["domain"])
+    return sorted(selected,key=lambda i:(entries[i].get("install_order",0),entries[i]["domain"]))

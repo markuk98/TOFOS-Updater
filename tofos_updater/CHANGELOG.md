@@ -1,3 +1,8 @@
+## V1.38
+- Operator selects exact releases. Nothing selected means no dependency or runtime warnings. No automatically added, dropped or substituted components; Select all latest updates only checks the displayed latest selectable updates.
+- Preview warns about current installed dependency versions and health, missing dependencies, mismatched selected versions, and current subscribers that expect another version. Keep warnings even when a selected update covers them. Only the operator confirms or cancels. Green ready, orange reviewable issues, red actual failures, neutral unselected rows.
+- The restart checkbox remains the operator's choice. Healthy Core and exact installed files/backups after the restart request allow completion with explicit runtime/restart warnings rather than a lock. Technical source/file/backup integrity, an actual failed configuration check, and unavailable Core remain real failure conditions.
+
 ## V1.37
 - Select latest eligible ordinary releases together; automatically include compatible installed consumers as well as required providers. A single selected component can resolve to the entire reviewed batch. Older releases remain available for deliberate review.
 - Unresolved declared dependency conflicts are amber warnings on an explicitly selected plan, not a refusal. Configuration check, pinned file/backup verification, source approval and explicit confirmation remain mandatory. Automatic bulk selection uses compatible plans only.

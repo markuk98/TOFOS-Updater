@@ -17,7 +17,7 @@ class DockPresentation(unittest.TestCase):
         self.assertEqual(self.status(j={"phase":"DEGRADED"},scheduled=True)[:2],("waiting","Verifying"))
         self.assertEqual(self.status(j={"phase":"MANUAL_RECOVERY"})[:2],("error","Recovery required"))
         self.assertEqual(self.status(label="Verify release files")[:2],("success","Complete"))
-        self.assertEqual(self.status(preview={"kind":"apply"})[:2],("waiting","Review ready"))
+        self.assertEqual(self.status(preview={"kind":"apply"})[:2],("success","Good to go"))
         self.assertEqual(self.status(err="specific block")[:2],("error","Action needed"))
         self.assertEqual(self.status(result="cancelled")[:2],("idle","Cancelled"))
     def test_fixed_bottom_safe_area_and_copy(self):

@@ -81,9 +81,9 @@ async function run(mode){
             req=urllib.request.Request(url,data=urllib.parse.urlencode({"csrf":ctl.csrf,"action":"preview_selected","selected":A+"@1.0.1"}).encode())
             response=urllib.request.urlopen(req);page=response.read().decode()
             self.assertIn("'sha256-"+COPY_HASH+"'",response.headers["Content-Security-Policy"])
-            fields=CopyFields(page);self.assertGreaterEqual(len(fields.values),3)
-            self.assertTrue(all(x==ctl.message==ctl.copy_error for x in fields.values))
-            self.assertIn("Observed version: 1.0.0; observed health: STARTING",fields.values[0])
+            fields=CopyFields(page);self.assertGreaterEqual(len(fields.values),1)
+            self.assertIn("observed 1.0.0; health STARTING",fields.values[0])
+            self.assertIn("Copy warnings",page)
             self.assertNotIn("SHOULD_NOT_COPY",fields.values[0])
             self.assertNotIn("restart",fixture.supervisor.calls)
         finally:
@@ -101,21 +101,21 @@ class ChecklistContract(unittest.TestCase):
             ordinary=page.split('id="cc-'+f.A+'"',1)[1].split('id="cc-',1)[0]
             bad=page.split('id="cc-'+f.B+'"',1)[1].split('id="cc-',1)[0]
             self.assertNotIn('class="requirements-checklist"',ordinary)
-            check=bad.split('class="requirements-checklist"',1)[1].split('</details>',1)[0]
-            for value in ("NOT_APPROVED","MANUAL_GATE","NOT_ROLLBACK_APPROVED","HA_VERSION_NOT_VERIFIED","Not checked","Runtime health","Met","Failed","Needs action"):
-                self.assertIn(value,check)
-            self.assertNotIn("<input",check);self.assertNotIn("<button",check)
-            self.assertNotIn("Runtime health</b> <small class=\"requirement-state\">Met",check)
+            self.assertNotIn('class="requirements-checklist"',bad)
+            self.assertIn("Release details",bad)
+            self.assertIn("This release is not approved",bad)
+            self.assertNotIn("Dependency warning:",bad)
         finally:fixture.tearDown()
     def test_local_review_and_dependency_reason(self):
         fixture=u.EligibleUITests();fixture.setUp()
         try:
             (fixture.live/f.B/"local.py").write_text("x=1")
-            _,page=fixture.view()
+            ctl,page=fixture.view()
             card=page.split('id="cc-'+f.A+'"',1)[1].split('id="cc-',1)[0]
-            check=card.split('class="requirements-checklist"',1)[1].split('</details>',1)[0]
-            self.assertIn(f.B,check);self.assertIn("Explicit review / restart",check);self.assertIn("Cached catalogue plan compatible; runtime not checked",check)
-            self.assertNotIn("<input",check)
+            self.assertNotIn("Dependency warning:",card)
+            self.assertNotIn("requirements-checklist",card)
+            ctl.post({"csrf":[ctl.csrf],"action":["preview_selected"],"selected":[fixture.a1[0]["id"]]})
+            self.assertEqual(ctl.preview["ids"],[fixture.a1[0]["id"]])
         finally:fixture.tearDown()
 
 class TransactionLock(unittest.TestCase):

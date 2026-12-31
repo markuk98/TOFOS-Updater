@@ -81,14 +81,17 @@ class HTTPEntryPoint(unittest.TestCase):
             target=A+"@1.0.1"
             (fixture.live/A/"local.py").write_text("x=1")
             page=post(action="preview_selected",selected=[target],auto_restart="yes")
-            self.assertIn("Review warning",page);self.assertIn("Local file comparison",page)
+            self.assertIn("Review local differences or setup requirements",page);self.assertIn("Local file comparison",page)
+            post(action="cancel")
             fixture.supervisor.runtime_probe_observation=lambda *args:("NOT_READY",{"state":"STARTING","version":"1.0.0","checked_at":"2026-12-29T12:30:00Z"})
             page=post(action="preview_selected",selected=[target])
-            self.assertIn("Safety block: "+A,page);self.assertIn("ORIGINAL_RUNTIME_NOT_VERIFIED",page)
-            self.assertIn("Observed version: 1.0.0; observed health: STARTING",page)
+            self.assertIn("runtime health/identity warning",page);self.assertIn("NOT_READY",page)
+            self.assertIn("observed 1.0.0; health STARTING",page)
             self.assertIn('role="status"',page)
-            # Exact baseline preview succeeds; asynchronous apply refuses once
-            # health changes, before a backup or source swap.
+            self.assertIsNotNone(ctl.preview)
+            post(action="cancel")
+            # Exact selection remains available even if the runtime identity
+            # warning changes before apply. Files are staged, not restarted.
             (fixture.live/A/"local.py").unlink()
             fixture.engine.sync()
             fixture.supervisor.runtime_probe_observation=lambda *args:("VERSION_MISMATCH",{"version":"9.9.9","state":"RUNNING"})
@@ -98,9 +101,10 @@ class HTTPEntryPoint(unittest.TestCase):
             deadline=time.monotonic()+5
             while ctl.running and time.monotonic()<deadline:time.sleep(.01)
             page=urllib.request.urlopen(url).read().decode()
-            self.assertIn("Observed version: 9.9.9",page);self.assertIn("VERSION_MISMATCH",page)
+            self.assertIn("RESTART_PENDING",page)
+            self.assertIn("VERSION_MISMATCH",fixture.engine.public_journal()["runtime_warnings"][A])
             self.assertNotIn("restart",fixture.supervisor.calls)
-            self.assertIsNone(fixture.engine.public_journal())
+            self.assertEqual(fixture.engine.public_journal()["phase"],"RESTART_PENDING")
         finally:
             if srv:srv.shutdown();srv.server_close();worker.join()
             fixture.tearDown()

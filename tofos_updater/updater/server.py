@@ -270,10 +270,10 @@ def file_report_html(report):
         names={"EXTRA_LOCAL_FILE":"Extra local file","MISSING_LOCAL_FILE":"Missing local file","SIZE_MISMATCH":"Size differs","CONTENT_HASH_MISMATCH":"Content differs (same size)"}
         actual="not present" if item["local_size"] is None else str(item["local_size"])+" bytes"
         expected="not present" if item["expected_size"] is None else str(item["expected_size"])+" bytes"
-        out+='<div class="event"><b>'+esc(item["path"])+'</b><br><span class="warn">'+esc(names[item["reason"]])+'</span><br>GitHub: '+esc(expected)+' · Local: '+esc(actual)
+        out+='<div class="event"><b>'+esc(item["path"])+'</b><br><span class="muted">'+esc(names[item["reason"]])+'</span><br>GitHub: '+esc(expected)+' · Local: '+esc(actual)
         out+='<br><small>GitHub SHA-256: <code>'+esc(item["expected_sha256"] or "—")+'</code></small><small>Local SHA-256: <code>'+esc(item["local_sha256"] or "—")+'</code></small></div>'
     return out
-def reviewed_versions_html(versions,entries):
+def reviewed_versions_html(versions,entries,warning_domains=()):
     """Display only exact reviewed apply rows; a tick describes preview, not installation."""
     out=['<section class="review-versions" id="review-versions" aria-label="Updates in reviewed plan"><h3>Updates in this plan · '+esc(len(versions))+'</h3><p class="muted">✓ Plan checked · not installed yet. Review any warnings below.</p><ul>']
     for row in versions:
@@ -282,9 +282,10 @@ def reviewed_versions_html(versions,entries):
         name=entries.get(ident,{}).get("name") or domain
         if name.startswith("TOFOS "):name=name[6:]
         controlled=any(row.get(k) for k in ("first_install","unconfigured_install","local_baseline","local_dependencies"))
+        advisory=domain in warning_domains
         before="Not installed" if row.get("original_absent") else (version_label(row.get("from")) or "Unknown")
         after=version_label(row.get("to")) or "Unknown"
-        out.append('<li><span class="review-version-name">'+esc(name)+'</span><span class="review-version-change">'+esc(before)+' → '+esc(after)+'</span><span class="'+('warn' if controlled else 'good')+'" aria-label="'+('Explicit review required' if controlled else 'Plan checked')+'">'+('⚠ Review' if controlled else '✓')+'</span></li>')
+        out.append('<li><span class="review-version-name">'+esc(name)+'</span><span class="review-version-change">'+esc(before)+' → '+esc(after)+'</span><span class="'+('warn' if controlled or advisory else 'good')+'" aria-label="'+('Warning to review' if advisory else 'Explicit review required' if controlled else 'Plan checked')+'">'+('⚠ Issue' if advisory else '⚠ Review' if controlled else '✓')+'</span></li>')
     out.append('</ul></section>')
     return ''.join(out)
 
@@ -361,7 +362,7 @@ SCRIPT_HASH=base64.b64encode(hashlib.sha256(SCROLL_JS.encode()).digest()).decode
 RESPONSIVE_HASH=base64.b64encode(hashlib.sha256(RESPONSIVE_JS.encode()).digest()).decode()
 CONFIRM_JS="""(()=>{const d=document.getElementById('restart-confirmation');if(!d)return;try{if(typeof d.showModal==='function'){d.removeAttribute('open');d.showModal()}}catch(_){d.setAttribute('open','')}d.addEventListener('cancel',e=>{e.preventDefault();const f=d.querySelector('form.restart-cancel');if(f)f.requestSubmit()})})();"""
 CONFIRM_HASH=base64.b64encode(hashlib.sha256(CONFIRM_JS.encode()).digest()).decode()
-BATCH_JS="""(()=>{const master=document.getElementById('select-all-eligible'),info=document.getElementById('batch-selection-count');if(!info)return;const all=Array.from(document.querySelectorAll('input[type=checkbox][form="batch-selection"][name="selected"]')),eligible=all.filter(x=>x.dataset.batchEligible==='yes');const refresh=()=>{const n=eligible.filter(x=>x.checked).length;if(master){master.checked=eligible.length>0&&n===eligible.length;master.indeterminate=n>0&&n<eligible.length}info.textContent=all.filter(x=>x.checked).length+' selected · '+eligible.length+' eligible for automatic selection'};if(master)master.addEventListener('change',()=>{if(master.checked)all.forEach(x=>{x.checked=eligible.includes(x)});else eligible.forEach(x=>{x.checked=false});refresh()});all.forEach(x=>x.addEventListener('change',refresh));refresh()})();"""
+BATCH_JS="""(()=>{const master=document.getElementById('select-all-eligible'),info=document.getElementById('batch-selection-count');if(!info)return;const all=Array.from(document.querySelectorAll('input[type=checkbox][form="batch-selection"][name="selected"]')),eligible=all.filter(x=>x.dataset.batchEligible==='yes');const refresh=()=>{const n=eligible.filter(x=>x.checked).length;if(master){master.checked=eligible.length>0&&n===eligible.length;master.indeterminate=n>0&&n<eligible.length}info.textContent=all.filter(x=>x.checked).length+' selected · '+eligible.length+' latest selectable'};if(master)master.addEventListener('change',()=>{if(master.checked)all.forEach(x=>{x.checked=eligible.includes(x)});else eligible.forEach(x=>{x.checked=false});refresh()});all.forEach(x=>x.addEventListener('change',()=>{if(x.checked)all.filter(y=>y!==x&&x.dataset.domain&&y.dataset.domain===x.dataset.domain).forEach(y=>y.checked=false);refresh()}));refresh()})();"""
 BATCH_HASH=base64.b64encode(hashlib.sha256(BATCH_JS.encode()).digest()).decode()
 SELECTION_JS="""(()=>{const marker=document.getElementById('selection-context');if(!marker)return;const key='tofos-updater-selection:'+location.pathname,id=marker.dataset.identity,result=marker.dataset.result,feedback=document.getElementById('selection-return-status');const all=()=>Array.from(document.querySelectorAll('input[type=checkbox][form="batch-selection"][name="selected"]')).filter(x=>!x.disabled);const valid=typeof id==='string'&&/^[a-f0-9]{64}$/.test(id);try{let saved=null;try{saved=JSON.parse(sessionStorage.getItem(key))}catch(_){};const matches=valid&&saved&&saved.identity===id&&Array.isArray(saved.ids)&&saved.ids.length<=100&&saved.ids.every(x=>typeof x==='string');if((result==='refused'||result==='cancelled')&&matches){const selected=new Set(saved.ids),boxes=all();boxes.forEach(x=>{x.checked=selected.has(x.value)});const count=boxes.filter(x=>x.checked).length;if(feedback)feedback.textContent=count?'Restored '+count+' explicitly selected release'+(count===1?'':'s')+'. Review again when ready.':'No selected release is currently selectable. Review the component list.';sessionStorage.removeItem(key)}else if(result!=='review'||!matches){if(feedback&&saved&&(result==='refused'||result==='cancelled'))feedback.textContent='Previous selections were not restored because the catalogue, managed components, local files or verification changed. Select again after reviewing.';sessionStorage.removeItem(key)};document.addEventListener('submit',e=>{const form=e.target,button=e.submitter||(form&&typeof form.querySelector==='function'?form.querySelector('button[name=action]'):null),action=button?.name==='action'?button.value:'';if(action==='preview_selected'&&form?.id==='batch-selection'&&valid){const ids=all().filter(x=>x.checked).map(x=>x.value);if(ids.length<=100)sessionStorage.setItem(key,JSON.stringify({identity:id,ids}));else sessionStorage.removeItem(key)}else if(action!=='cancel')sessionStorage.removeItem(key)})}catch(_){}})();"""
 SELECTION_HASH=base64.b64encode(hashlib.sha256(SELECTION_JS.encode()).digest()).decode()
@@ -379,7 +380,12 @@ def dock_status(message,job_label,running,preview,j,scheduled,copy_error,selecti
         return "running","Running",label,"The independent App continues if you leave this page."
     if copy_error or job_failed or selection_result in ("refused","recovery_refused") or message.startswith(("Safety block:","Operation failed")):
         return "error","Action needed",message.splitlines()[0] if message else "Check the details",message
-    if preview:return "waiting","Review ready",job_label or "Review the exact plan",message
+    if preview:
+        if preview.get("kind")=="apply":
+            issues=preview.get("dependency_warnings") or preview.get("runtime_warnings") or any(any(row.get(k) for k in ("first_install","unconfigured_install","local_baseline","local_dependencies")) for row in preview.get("versions",[]))
+            if issues:return "waiting","Issue · review warnings","Your decision whether to proceed",message
+            return "success","Good to go","Review and confirm your selection",message
+        return "waiting","Review ready",job_label or "Review the exact plan",message
     if scheduled:return "waiting","Verifying","Waiting for runtime evidence",j.get("detail") or message
     if phase in ("DEGRADED","MANUAL_RECOVERY"):
         return "error","Recovery required",j.get("detail") or "Review installed version",message
@@ -525,7 +531,7 @@ class Controller:
                     ids=params.get("selected",[])
                     if action=="preview_all":
                         self.engine.refresh_inventory()
-                        ids=review_batch_choices(self.engine.entries,self.engine.installed,self.engine.core)["ids"]
+                        ids=operator_choices(self.engine.entries,self.engine.installed,self.engine.core)
                         require(bool(ids),"NO_AUTOMATIC_BATCH_AVAILABLE")
                     if action=="preview_group":
                         name=params.get("install_group",[]);token=params.get("group_identity",[])
@@ -536,7 +542,9 @@ class Controller:
                         expected=groups.get(name[0],[])
                         require(bool(context) and token==[context] and bool(expected) and len(ids)==len(set(ids)) and set(ids)==set(expected),"GROUP_SELECTION_CHANGED")
                         ids=expected;original_inv=inventory_return_identity(self.engine.installed)
-                    preview=self.engine.preview(ids,auto_restart=auto_restart)
+                    if not ids:
+                        self.message="No updates selected.";self.job_label=None;return
+                    preview=self.engine.preview(ids,auto_restart=auto_restart,operator_selected=True)
                     if action=="preview_all":require(set(preview["ids"])==set(ids),"BATCH_SELECTION_CHANGED_REVIEW")
                     if action=="preview_group":require(set(preview["ids"])==set(ids) and inventory_return_identity(preview["installed"])==original_inv and preview["core"]==self.engine.core,"GROUP_SELECTION_CHANGED")
                     self.preview={"kind":"apply",**preview}
@@ -555,7 +563,7 @@ class Controller:
                     require(choice in ([],["yes"]),"RESTART_POLICY_INVALID")
                     auto_restart=choice==["yes"]
                     manual=any(x.get("first_install") or x.get("unconfigured_install") or x.get("local_baseline") or x.get("local_dependencies") for x in p["versions"])
-                    require(not auto_restart or not manual,"RESTART_POLICY_INVALID")
+                    require(p.get("operator_selected") or not auto_restart or not manual,"RESTART_POLICY_INVALID")
                     payload={k:v for k,v in p.items() if k not in ("kind","plan_hash","runtime_warnings")}
                     require(hash_bytes(canonical(payload))==p["plan_hash"],"STALE_OR_EMPTY_PLAN")
                     payload["auto_restart"]=auto_restart
@@ -568,7 +576,7 @@ class Controller:
                 elif p["kind"]=="restore_accept":self.background(lambda:self.engine.accept_restored_originals(p["plan_hash"]),"Accept restored originals")
                 elif p["kind"]=="rollback":self.background(lambda:self.engine.rollback(p["plan_hash"]),"Rollback")
                 elif p["kind"]=="pending":self.background(lambda:self.engine.pending_action(p["plan_hash"],p["action"]),"Restart HA" if p["action"]=="restart" else "Cancel pending update")
-                else:self.background(lambda:self.engine.apply(p["plan_hash"],p["ids"],auto_restart=p["auto_restart"]),"Install selected releases")
+                else:self.background(lambda:self.engine.apply(p["plan_hash"],p["ids"],auto_restart=p["auto_restart"],operator_selected=p.get("operator_selected",False)),"Install selected releases")
                 return
             if action=="cancel":
                 self._invalidate();self.job_failed=False;self.selection_result="cancelled";self.job_label=None;self.message="Preview cancelled. No files were changed.";return
@@ -599,7 +607,7 @@ class Controller:
             s=['<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>TOFOS Updater</title><style>',CSS,'</style>']
             if self.running:s.append('<meta http-equiv="refresh" content="4">')
             elif scheduled:s.append('<meta http-equiv="refresh" content="15">')
-            s.append('</head><body><main><h1>TOFOS Updater · V1.37</h1><p class="muted">Private, version-pinned custom components</p><div class="layout"><section class="inventory">')
+            s.append('</head><body><main><h1>TOFOS Updater · V1.38</h1><p class="muted">Private, version-pinned custom components</p><div class="layout"><section class="inventory">')
             s.append('<div class="panel"><b>Core:</b> '+esc(v.get("core_version") or "Not checked")+' · <span class="'+('good' if v.get("core_health")=="RUNNING" else "warn")+'">'+esc(v.get("core_health"))+'</span><br><b>Mode:</b> '+('Writes enabled; approved releases only' if v.get("apply_enabled") else '<span class="warn">Read-only / file verification</span>'))
             if not self.running:
                 s.append(form("sync","Sync catalogue"))
@@ -635,7 +643,11 @@ class Controller:
                 s.append('</div>')
             s.append('</div>')
             grouped={}
-            for r in v.get("releases",[]):grouped.setdefault(r["domain"],[]).append(r)
+            ui_releases=[]
+            for r in v.get("releases",[]):
+                r=dict(r)
+                r["reasons"]=[x for x in r["reasons"] if x not in ("RUNTIME_VERSION_AND_HEALTH_PROBE_REQUIRED","UPDATER_UPDATE_REQUIRED","HA_VERSION_NOT_VERIFIED")]
+                ui_releases.append(r);grouped.setdefault(r["domain"],[]).append(r)
             def sorted_releases(rows):
                 return sorted(rows,key=lambda r:version(r["version"]),reverse=True)
             def newest(rows):
@@ -644,25 +656,21 @@ class Controller:
             def release_kind(r):
                 if r["relationship"]=="Up to date (files verified)":return "current"
                 if r["status"]=="withdrawn":return "current"
-                if r["reasons"]:return "blocked"
-                if r.get("first_install") or r.get("unconfigured_install") or r.get("local_baseline") or r.get("local_dependencies"):
-                    return "review"
-                if individual.get(r["id"],{}).get("warnings"):return "review"
-                if r["id"] in auto_ids or individual.get(r["id"],{}).get("ids"):return "eligible"
-                return "blocked"
+                if r["reasons"]:return "current"
+                return "eligible"
             def card_kind(rows):
                 latest=newest(rows)
                 if latest["relationship"]=="Newer release available" and latest["status"]!="withdrawn":
                     kinds={release_kind(r) for r in rows if r["status"]!="withdrawn" and r["relationship"]=="Newer release available"}
-                    return next((k for k in ("eligible","review","blocked") if k in kinds),"blocked")
+                    return "eligible" if "eligible" in kinds else "current"
                 if latest.get("local_state")=="ABSENT" and not latest["reasons"]:return "review"
                 return "current" if latest["relationship"]=="Up to date (files verified)" else "review" if latest["relationship"]=="Version matches; files not verified" else "current"
             def relationship_label(r):
                 kind=release_kind(r)
                 newer=r["relationship"]=="Newer release available" and r["status"]!="withdrawn"
                 if newer:
-                    icon,label={"eligible":("⬆","Eligible to review"),"review":("◐","Explicit review required"),"blocked":("!","Blocked")}.get(kind,("–","Unavailable"))
-                    return '<b class="release-status status-'+kind+'"><span aria-hidden="true">'+icon+'</span> Newer release available · '+label+'</b>'
+                    icon,label={"eligible":("⬆","Eligible to review"),"review":("◐","Explicit review required"),"blocked":("–","Not selectable")}.get(kind,("–","Unavailable"))
+                    return '<b class="release-status status-current"><span aria-hidden="true">–</span> Newer release available · '+('Selectable' if not r["reasons"] else 'Unavailable')+'</b>' 
                 if r["relationship"]=="Up to date (files verified)":
                     return '<b class="release-status status-current"><span aria-hidden="true">✓</span> '+esc(r["relationship"])+'</b>'
                 return '<b>'+esc(r["relationship"])+'</b>'
@@ -687,11 +695,11 @@ class Controller:
             manage.append('</div>')
             s.append('<h2>Component releases</h2><div class="panel">')
             if not grouped:s.append('<p>No catalogue loaded yet.</p>')
-            assessment=review_batch_choices(self.engine.entries,self.engine.installed,self.engine.core) if self.engine.catalogue is not None else {"ids":[],"individual":{},"excluded":{}}
-            auto_ids=set(assessment["ids"]);individual=assessment["individual"];excluded=assessment["excluded"]
+            auto_ids=set(operator_choices(self.engine.entries,self.engine.installed,self.engine.core)) if self.engine.catalogue is not None else set()
+            individual={};excluded={}
             p=self.preview if not self.running else None
             batch_available=not self.running and v.get("apply_enabled") and clear_for_update and not p
-            batch_rows=[r for r in v.get("releases",[]) if not r["reasons"]]
+            batch_rows=[r for r in ui_releases if not r["reasons"]]
             # Browser return identity is not approval or a plan hash.
             identity=self._selection_context(v,inventory_fresh) if clear_for_update else ""
             selection_result="review" if p and p.get("kind")=="apply" else self.selection_result
@@ -699,21 +707,15 @@ class Controller:
             refusal_markup=('<div id="preview-selection-refused" class="preview-selection-refused message" role="alert" tabindex="-1"><b>Selection not previewed</b><p>'+esc(display_message)+'</p><p>No update was applied. Review the reason, adjust your selections if needed, and preview again.</p>'+copy_error_html(self.copy_error)+'</div>') if self.selection_result=="refused" else ""
             return_feedback='<p id="selection-return-status" class="muted" role="status" aria-live="polite">If selections were not restored, review the component list and select again.</p>' if self.selection_result in ("refused","cancelled") else ""
             if batch_available and batch_rows:
-                s.append('<div class="panel batch-controls" id="batch-controls"><h2>Review selected releases together</h2><p class="muted">Tick the releases on their cards, then preview all selected. Choose restart policy on the final reviewed plan, not here.</p>')
+                s.append('<div class="panel batch-controls" id="batch-controls"><h2>Review selected releases together</h2><p class="muted">Tick exactly the releases to install, then preview. No updates are added automatically; dependency and runtime warnings appear only in the selected plan.</p>')
                 if auto_ids:
-                    s.append('<label class="batch-master"><input id="select-all-eligible" type="checkbox" aria-describedby="batch-selection-help"> Select all eligible</label><p id="batch-selection-help" class="muted batch-note">Selects only the '+str(len(auto_ids))+' jointly compatible ordinary releases. Replaces any manual selection; no files are changed. Other releases need explicit review.</p><p id="batch-selection-count" class="muted batch-count" aria-live="polite">0 selected · '+str(len(auto_ids))+' eligible for automatic selection</p>')
-                else:s.append('<p class="muted">No automatic selection is safe. Review individual releases and any required dependency group explicitly.</p><p id="batch-selection-count" class="muted batch-count" aria-live="polite">0 selected · 0 eligible for automatic selection</p>')
+                    s.append('<label class="batch-master"><input id="select-all-eligible" type="checkbox" aria-describedby="batch-selection-help"> Select all latest updates</label><p id="batch-selection-help" class="muted batch-note">Selects '+str(len(auto_ids))+' latest selectable releases. Review exactly these selections before confirming; no files are changed.</p><p id="batch-selection-count" class="muted batch-count" aria-live="polite">0 selected · '+str(len(auto_ids))+' latest selectable</p>')
+                else:s.append('<p class="muted">Select individual releases to review.</p><p id="batch-selection-count" class="muted batch-count" aria-live="polite">0 selected · 0 latest selectable</p>')
                 if refusal_markup:s.append(refusal_markup)
                 if return_feedback:s.append(return_feedback)
                 s.append(form("preview_selected","Preview selected",secondary=False).replace('<form method="post"','<form id="batch-selection" method="post"',1))
                 if auto_ids:
                     s.append(form("preview_all","Preview Update All",secondary=True))
-                if identity:
-                    for name,ids in sorted(compatible_catalogue_groups(self.engine.entries,self.engine.installed,self.engine.core).items()):
-                        manual=any(self.engine.entries[i].get("unconfigured_install") or self.engine.entries[i].get("first_install") or is_local_baseline(self.engine.installed.get(self.engine.entries[i]["domain"],{})) or any(is_local_baseline(self.engine.installed.get(dep["domain"],{})) for dep in self.engine.entries[i]["dependencies"]) for i in ids)
-                        s.append('<div class="panel group-preview"><h3>Select all compatible updates</h3><p class="muted">'+esc(name)+'</p><ul>'+''.join('<li>'+esc(self.engine.entries[i]["name"])+' · <code>'+esc(i)+'</code></li>' for i in ids)+'</ul><p>Review these '+str(len(ids))+' exact releases together. No files will be changed yet. '+('Manual restart required after installation.' if manual else 'Restart choice is reviewed separately.')+'</p>')
-                        hidden='<input type="hidden" name="install_group" value="'+esc(name)+'"><input type="hidden" name="group_identity" value="'+esc(identity)+'">'+''.join('<input type="hidden" name="selected" value="'+esc(i)+'">' for i in ids)
-                        s.append(form("preview_group","Review compatible group",hidden,True)+'</div>')
                 s.append('</div>')
             elif refusal_markup or return_feedback:s.append(refusal_markup+return_feedback)
             def single_card(versions):
@@ -741,13 +743,17 @@ class Controller:
                 s.append('<div class="panel inline-review" id="exact-plan-review" tabindex="-1" data-review-kind="'+esc(p["kind"])+'"><h2>Review '+esc(p["kind"])+' plan</h2>')
                 if p["kind"]=="apply":
                     controlled=any(x.get("first_install") or x.get("unconfigured_install") or x.get("local_baseline") or x.get("local_dependencies") for x in p["versions"])
-                    if controlled:s.append('<p class="restart-banner"><b>Manual restart required.</b> This plan includes a first/files-only installation or local file differences. Confirm the files below, then press Restart HA when installation finishes. No automatic restart will occur.</p>')
+                    if controlled and p.get("operator_selected"):s.append('<p class="warn"><b>Review local differences or setup requirements.</b> Exact files will be backed up; you choose whether to restart now or later.</p>')
+                    elif controlled:s.append('<p class="restart-banner"><b>Manual restart required.</b> This plan includes a first/files-only installation or local file differences. Confirm the files below, then press Restart HA when installation finishes. No automatic restart will occur.</p>')
                     else:s.append('<p class="muted"><b>Restart choice:</b> use the checkbox beside the final confirmation. Checked = automatic restart after configuration passes; unchecked = manual restart.</p>')
                 if p["kind"]=="apply":
                     for warning in p.get("dependency_warnings",[]):
-                        s.append('<p class="warn"><b>Dependency warning:</b> '+esc(warning["consumer"])+' expects '+esc(warning["provider"])+' '+esc("/".join(warning["accepted"]) or "unverified")+'; selected or installed '+esc(warning["observed"] or "absent")+'. You can confirm this exact batch; the affected component may not load or operate correctly.</p>')
+                        s.append('<p class="warn"><b>Dependency warning:</b> '+esc(warning["consumer"])+' expects '+esc(warning["provider"])+' '+esc("/".join(warning["accepted"]) or "unverified")+'; '+esc(warning.get("reason","selected or installed"))+': '+esc(warning["observed"] or "absent")+'.'+(' Selected provider: '+esc(warning["selected_provider"])+'.' if warning.get("selected_provider") else '')+(' Selected consumer: '+esc(warning["selected_consumer"])+'.' if warning.get("selected_consumer") else '')+' You decide whether to continue.</p>')
                     for domain,warning in p.get("runtime_warnings",{}).items():
-                        s.append('<p class="warn"><b>'+esc(domain)+'</b>: current runtime version verified, functional warning '+esc(warning.split(":",1)[-1])+'. Continuing is allowed; a running trial may be interrupted by restart.</p>')
+                        s.append('<p class="warn"><b>'+esc(domain)+'</b>: runtime health/identity warning '+esc(warning)+'. Continuing is allowed; a restart can interrupt a running trial.</p>')
+                    if p.get("dependency_warnings") or p.get("runtime_warnings"):
+                        warnings=json.dumps({"dependencies":p.get("dependency_warnings",[]),"runtime":p.get("runtime_warnings",{})},indent=2)
+                        s.append(copy_error_html(warnings).replace("Copy error","Copy warnings"))
                 technical='<pre>'+rowtext({k:p[k] for k in p if k in ("versions","core","plan_hash","action","ids","probes","activation_evidence")})+'</pre>'
                 if p["kind"]=="apply":
                     removed=sum(sum(not is_cache(path) for path in x.get("removed",[])) for x in p["versions"])
@@ -759,14 +765,14 @@ class Controller:
                     ids=''.join('<input type="hidden" name="selected" value="'+esc(i)+'">' for i in p["ids"])
                     first=[x.get("first_install") or x.get("unconfigured_install") for x in p["versions"] if x.get("first_install") or x.get("unconfigured_install")]
                     if first:
-                        s.append('<p class="warn">Explicit restart is required after individually approved first installations or file-only installs in this reviewed plan.</p>')
+                        s.append('<p class="warn">A first/files-only installation needs separate setup after restart.'+(' Choose restart policy below.' if p.get("operator_selected") else ' Explicit restart required.')+'</p>')
                         for x in p["versions"]:
                             spec=x.get("first_install") or x.get("unconfigured_install")
                             if spec:s.append('<p class="warn"><b>'+esc(x["domain"])+'</b>: '+esc(spec["post_install"])+'</p>')
                     elif any(x.get("local_baseline") or x.get("local_dependencies") for x in p["versions"]):
-                        s.append('<p class="warn">Local files differ from the catalogue. The exact current folder will be backed up and restored on rollback. Review the differences above; explicit restart required.</p>')
+                        s.append('<p class="warn">Local files differ from the catalogue. The exact current folder will be backed up and restored on rollback. Review the differences above; '+('you decide restart timing.' if p.get("operator_selected") else 'explicit restart required.')+'</p>')
                     else:s.append('<p class="muted">Choose whether to restart in the confirmation below.</p>')
-                    s.append('<p>Install files and check configuration, then '+('use explicit Restart HA. Setup and runtime acceptance remain separate.' if first or any(x.get("local_baseline") or x.get("local_dependencies") for x in p["versions"]) else 'restart once automatically if checked; otherwise wait for explicit Restart HA.')+'</p>')
+                    s.append('<p>Install files and check configuration, then '+('use explicit Restart HA. Setup and runtime acceptance remain separate.' if not p.get("operator_selected") and (first or any(x.get("local_baseline") or x.get("local_dependencies") for x in p["versions"])) else 'restart once automatically if checked; otherwise wait for explicit Restart HA.')+'</p>')
                 elif p["kind"]=="pending":s.append('<p>'+('Restart HA once after rechecking pending files and configuration.' if p["action"]=="restart" else 'Restore verified original files without a restart if original runtime is still verified.')+'</p>')
                 elif p["kind"]=="restore_accept":
                     s.append('<p class="good"><b>Original files and running versions verified.</b> Accepting records the restored baseline and unlocks selection, without moving files or restarting. Backups and journal are retained.</p>')
@@ -778,7 +784,10 @@ class Controller:
                     if p.get("activation_evidence")=="TARGET_RUNTIME_VERIFIED_RESTART_ACK_UNCERTAIN":s.append('<p class="warn">Restart acknowledgement was uncertain. Every distinct target runtime is now verified; the original versions are ruled out. Keeping files records this evidence, not a successful restart acknowledgement.</p>')
                 else:s.append('<p>Restore verified backup and request one normal Core restart.</p>')
                 s.append('<p>The bridge, MQTT, SQL data, automations and HA configuration are not changed by this installer.</p>')
-                if p["kind"]=="apply":s.append(reviewed_versions_html(p["versions"],self.engine.entries))
+                if p["kind"]=="apply":
+                    warning_domains=set(p.get("runtime_warnings",{}))
+                    for warning in p.get("dependency_warnings",[]):warning_domains.update((warning["consumer"],warning["provider"]))
+                    s.append(reviewed_versions_html(p["versions"],self.engine.entries,warning_domains))
                 trial_rollback=p["kind"]=="rollback" and j and j.get("trial")=="CANARY"
                 can_confirm=bool(v.get("apply_enabled") and not trial_rollback and (p["kind"]=="rollback" or p.get("ids")))
                 if p["kind"]=="keep":can_confirm=bool(j and j.get("phase")=="DEGRADED" and v.get("apply_enabled"))
@@ -797,7 +806,7 @@ class Controller:
                         if p["kind"]=="apply":
                             manual=any(x.get("first_install") or x.get("unconfigured_install") or x.get("local_baseline") or x.get("local_dependencies") for x in p["versions"])
                             content+='<input type="hidden" name="restart_choice_reviewed" value="yes">'
-                            if not manual:content+=choice
+                            if p.get("operator_selected") or not manual:content+=choice
                             else:
                                 content+='<p class="warn"><b>Manual restart required:</b> install files now, then use Restart HA.</p>'
                                 label="Confirm install (restart separately)" if any(x.get("original_absent") for x in p["versions"]) else "Confirm exact plan (restart separately)"
@@ -822,7 +831,7 @@ class Controller:
                 "EXPLICIT_REVIEW_REQUIRED":"First installation, files-only or local file differences require explicit review and restart.",
                 "MULTIPLE_ELIGIBLE_RELEASES":"More than one eligible version; choose an exact release manually.",
                 "OLDER_ELIGIBLE_RELEASE":"An older release remains available for explicit review.",
-                "AUTOMATIC_DEPENDENCY_REQUIRES_EXPLICIT_REVIEW":"A required dependency is not eligible for automatic selection; select the exact group manually.",
+                "AUTOMATIC_DEPENDENCY_REQUIRES_EXPLICIT_REVIEW":"A required dependency is not latest selectable; select the exact group manually.",
                 "DEPENDENCY_UNAVAILABLE":"Required dependency version is unavailable or ambiguous; review the exact dependency group.",
                 "DEPENDENCY_CONFLICT":"Selected releases require incompatible dependency versions.",
                 "INSTALLED_CONSUMER_DEPENDENCY_CONFLICT":"An installed consumer does not accept this update; review compatible consumer versions together.",
@@ -836,51 +845,34 @@ class Controller:
             def release_detail(r):
                 out='<div><p class="muted">'+esc(r["notes"])+'</p><small class="muted">Source: '+esc(r.get("source_repository",REPO))+'</small>'
                 if r["reasons"]:
-                    if r["relationship"]=="Newer release available" or r.get("local_state")=="ABSENT":
-                        out+='<p class="warn">'+('Install unavailable: ' if r.get("local_state")=="ABSENT" else 'Update unavailable: ')+esc(" ".join(reason_help.get(x,x) for x in r["reasons"]))+'</p>'
-                    out+='<details id="eligibility-'+esc(r["id"])+'"><summary>Technical eligibility details</summary><small class="warn">'+esc(", ".join(r["reasons"]))+'</small></details>' 
+                    out+='<details id="eligibility-'+esc(r["id"])+'"><summary>Release details</summary><small class="muted">'+esc(" ".join(reason_help.get(x,x) for x in r["reasons"]))+'</small></details>'
                 else:
-                    local=r.get("local_baseline") or r.get("local_dependencies")
-                    single=individual.get(r["id"],{});single_reason=single.get("reason")
-                    kind=release_kind(r)
-                    out+='<span class="'+('good' if kind=="eligible" else "warn")+'">'+('Approved for files-only install' if r.get("unconfigured_install") else 'Approved for individual first installation' if r.get("first_install") else 'Approved compatible update' if kind=="eligible" else 'Catalogue approval; explicit dependency review required')+'</span>'
-                    for warning in single.get("warnings",[]):out+='<p class="warn">'+esc(warning)+'</p>'
-                    companions=[i for i in single.get("ids",[]) if i!=r["id"]]
-                    if companions:out+='<p class="muted">Preview also includes '+esc(", ".join(companions))+'. All components appear in the final plan.</p>'
-                    if r["id"] in auto_ids and single_reason:
-                        out+='<p class="muted">Compatible only within the eligible group; select it with its required companions.</p>'
-                    elif r["id"] not in auto_ids:
-                        why=excluded.get(r["id"]) or single_reason
-                        if why:out+='<p class="warn">Not automatically selected: '+esc(single.get("explanation") if why==single_reason and single.get("explanation") else reason_help.get(why,why))+'</p>'
-                    if single_reason and r["id"] not in auto_ids and single_reason!=excluded.get(r["id"]):
-                        out+='<p class="warn">Individual preview unavailable: '+esc(single.get("explanation") or reason_help.get(single_reason,single_reason))+'</p>'
-                    if r.get("first_install"):out+='<p class="warn">'+esc(r["first_install"]["post_install"])+'</p>'
-                    if r.get("unconfigured_install"):out+='<p class="warn">'+esc(r["unconfigured_install"]["post_install"])+'</p>'
-                    if r.get("first_install") or r.get("unconfigured_install") or local:out+='<p class="warn"><b>Manual restart required</b> after installing this release.</p>' 
+                    if r.get("first_install"):out+='<p class="muted">Approved for individual first installation.</p>'
+                    if r.get("unconfigured_install"):out+='<p class="muted">Approved files-only installation.</p>'
                     if r.get("local_baseline"):
                         diff=r["local_differences"]
-                        out+='<p class="warn">Local files differ from the registered version. Exact backup and individual review required ('+esc(len(diff["extra"]))+' extra, '+esc(len(diff["missing"]))+' missing, '+esc(len(diff["modified"]))+' modified).</p>'
-                    if r.get("local_dependencies"):out+='<p class="warn">Local dependency files differ: '+esc(", ".join(r["local_dependencies"]))+'. Review file comparisons and running health first.</p>'
+                        out+='<p class="muted">Local files differ: '+esc(len(diff["extra"]))+' extra, '+esc(len(diff["missing"]))+' missing, '+esc(len(diff["modified"]))+' modified.</p>'
                     if not self.running and v.get("apply_enabled") and clear_for_update and not p:
-                        automatic=r["id"] in auto_ids
-                        out+='<label class="batch-select"><input form="batch-selection" type="checkbox" name="selected" value="'+esc(r["id"])+'" data-batch-eligible="'+('yes' if automatic else 'no')+'"> Select '+esc(r["label"])+(' for batch' if automatic else ' for explicit review')+'</label><a href="#batch-controls">Review selected ↑</a>'
-                        if not single_reason:
-                            out+=form("preview_selected","Preview install" if r.get("local_state")=="ABSENT" else "Preview update",'<input type="hidden" name="selected" value="'+esc(r["id"])+'">',False)
-                    elif not v.get("apply_enabled"):out+='<p class="warn">Enable production updates in App Configuration to preview this release.</p>'
+                        latest=r["id"] in auto_ids
+                        out+='<label class="batch-select"><input form="batch-selection" type="checkbox" name="selected" value="'+esc(r["id"])+'" data-batch-eligible="'+('yes' if latest else 'no')+'" data-domain="'+esc(r["domain"])+'"> Select '+esc(r["label"])+'</label><a href="#batch-controls">Review selected ↑</a>'
+                        out+=form("preview_selected","Preview install" if r.get("local_state")=="ABSENT" else "Preview update",'<input type="hidden" name="selected" value="'+esc(r["id"])+'">',False)
                 if not self.running and clear_for_update and not p and r["status"] in ("staging","candidate","approved") and "DOMAIN_NOT_ALLOWED" not in r["reasons"]:
                     out+=form("download","Verify release files",'<input type="hidden" name="id" value="'+esc(r["id"])+'">',True)
-                out+=requirements_html(r,individual.get(r["id"],{}),excluded.get(r["id"]),apply_enabled=bool(v.get("apply_enabled")),transaction_clear=clear_for_update,kind=release_kind(r),reason_help=reason_help)
                 verified=self.verified.get(r["id"])
-                if verified:out+='<p class="good">Release files verified — not installed ('+esc(verified["files"])+' files)<br><code>'+esc(verified["source_commit"])+'</code></p>'
+                if verified:out+='<p class="good">Release files verified; not installed ('+esc(verified["files"])+' files)<br><code>'+esc(verified["source_commit"])+'</code></p>'
                 return out+'</div>'
             def add_card(d,rows):
                 rows=sorted_releases(rows)
                 latest=newest(rows)
                 name=discovered.get(d,{}).get("name") or latest["name"]
                 kind=card_kind(rows) if d in selected else "current"
-                s.append('<div class="card release-card card-'+kind+'" id="cc-'+esc(d)+'"><div class="card-heading"><b>'+esc(name)+'</b> <span class="badge">'+esc(latest["status"])+'</span><br><span class="muted">'+('Managed' if d in selected else 'Not managed')+'</span><br><code>'+esc(d)+'</code></div><div class="card-versions">Installed on disk: '+esc(latest["installed_label"] or "Not installed / unknown")+'<br>Latest catalogue: '+esc(latest["available_label"])+'<br>'+(relationship_label(latest) if d in selected else esc(latest["relationship"]))+'<br>')
+                style_kind="current"
+                if p and p.get("kind")=="apply" and any(item.get("domain")==d for item in p.get("versions",[])):
+                    issues=d in p.get("runtime_warnings",{}) or any(d in (w["consumer"],w["provider"]) for w in p.get("dependency_warnings",[]))
+                    style_kind="review" if issues else "eligible"
+                s.append('<div class="card release-card card-'+style_kind+'" id="cc-'+esc(d)+'"><div class="card-heading"><b>'+esc(name)+'</b> <span class="badge">'+esc(latest["status"])+'</span><br><span class="muted">'+('Managed' if d in selected else 'Not managed')+'</span><br><code>'+esc(d)+'</code></div><div class="card-versions">Installed on disk: '+esc(latest["installed_label"] or "Not installed / unknown")+'<br>Latest catalogue: '+esc(latest["available_label"])+'<br>'+(relationship_label(latest) if d in selected else esc(latest["relationship"]))+'<br>')
                 if kind=="eligible" and release_kind(latest)!="eligible":
-                    s.append('<p class="release-status status-eligible"><span aria-hidden="true">⬆</span> Earlier compatible release available below</p>')
+                    s.append('<p class="release-status status-current"><span aria-hidden="true">–</span> Earlier selectable release available below</p>')
                 if len(rows)>1:
                     s.append('<details id="older-'+esc(d)+'"><summary>Older catalogue releases ('+str(len(rows)-1)+')</summary>')
                     for r in rows:

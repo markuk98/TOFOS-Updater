@@ -39,18 +39,12 @@ class SelectionHTTP(unittest.TestCase):
     def test_refused_preview_inline_same_identity_then_cancel_and_no_install(self):
         page=self.get();identity=self.token(page);self.assertRegex(identity,r"^[a-f0-9]{64}$")
         self.fixture.supervisor.runtime_probe_observation=lambda *args:("NOT_READY",{"state":"STARTING","version":"1.0.0"})
-        refused=self.post(action="preview_selected",selected=self.ids)
-        self.assertEqual(self.token(refused),identity)
-        self.assertEqual(Marker(refused).marker["data-result"],"refused")
-        inline=refused.split('id="preview-selection-refused"',1)[1].split('id="batch-selection"',1)[0]
-        self.assertIn("Selection not previewed",inline);self.assertIn("ORIGINAL_RUNTIME_NOT_VERIFIED",inline);self.assertIn("Copy error",inline)
-        self.assertIn("No update was applied",inline);self.assertIn('role="alert"',inline)
-        self.assertIsNone(self.ctl.preview)
-        self.fixture.supervisor.runtime_probe_observation=lambda *args:("LOADED_VERSION_VERIFIED",{})
         reviewed=self.post(action="preview_selected",selected=self.ids)
         self.assertEqual(Marker(reviewed).marker["data-result"],"review")
         self.assertEqual(self.token(reviewed),identity)
+        self.assertIn("runtime health/identity warning",reviewed)
         self.assertEqual(set(self.ctl.preview["ids"]),set(self.ids))
+        self.assertIsNotNone(self.ctl.preview)
         cancelled=self.post(action="cancel")
         self.assertEqual(self.token(cancelled),identity)
         self.assertEqual(Marker(cancelled).marker["data-result"],"cancelled")
@@ -76,11 +70,8 @@ class SelectionHTTP(unittest.TestCase):
             if e["id"] in self.ids:e["install_group"]=group
         self.fixture.engine.sync()
         page=self.get();identity=self.token(page)
-        group_markup=page.split('class="panel group-preview"',1)[1].split('</form>',1)[0]
-        self.assertIn("Select all compatible updates",group_markup)
-        self.assertIn("Review compatible group",group_markup)
-        self.assertIn("Manual restart required",group_markup)
-        for target in self.ids:self.assertIn(target,group_markup)
+        self.assertNotIn('class="panel group-preview"',page)
+        self.assertNotIn("Dependency warning:",page)
         partial=self.post(action="preview_group",install_group=group,group_identity=identity,selected=self.ids[:1])
         self.assertIn("GROUP_SELECTION_CHANGED",partial);self.assertIsNone(self.ctl.preview)
         self.fixture.supervisor.runtime_probe_observation=lambda *args:("LOADED_VERSION_VERIFIED",{})
@@ -144,10 +135,10 @@ function check(ok,msg){if(!ok)throw Error(msg)}
 let a=mk('a',true,true),b=mk('b',true),c=mk('c',false,true),p=page('',identity,[a,b,c]);
 p.submit('preview_selected');check(JSON.parse(store[key]).ids.join(',')==='a,b','explicit selection not captured');
 a=mk('a',false,true);b=mk('b',false);c=mk('c',false,true);p=page('refused',identity,[a,b,c]);check(a.checked&&b.checked&&!c.checked&&!store[key],'refused selection not restored once');
-check(p.info.textContent==='2 selected · 2 eligible for automatic selection','manual count missing');check(p.feedback.textContent.includes('Restored 2'),'feedback missing');
+check(p.info.textContent==='2 selected · 2 latest selectable','manual count missing');check(p.feedback.textContent.includes('Restored 2'),'feedback missing');
 // Successful preview retains state even with zero rendered checkboxes, then cancel returns.
 p.submit('preview_selected');p=page('review',identity,[]);check(!!store[key],'review discarded selection');p.submit('cancel','');
-a=mk('a');b=mk('b');c=mk('c');p=page('cancelled',identity,[a,b,c]);check(a.checked&&b.checked&&!c.checked&&!store[key],'cancel restore failed');check(p.info.textContent==='2 selected · 0 eligible for automatic selection','manual-only count missing');
+a=mk('a');b=mk('b');c=mk('c');p=page('cancelled',identity,[a,b,c]);check(a.checked&&b.checked&&!c.checked&&!store[key],'cancel restore failed');check(p.info.textContent==='2 selected · 0 latest selectable','manual-only count missing');
 // Current rendered IDs and disabled inputs only; even if marker compromised, never select a missing/disabled target.
 p.submit('preview_selected');a=mk('a',false,false,true);c=mk('c');p=page('refused',identity,[a,c]);check(!a.checked&&!c.checked,'disabled/stale target restored');
 // Changed identity, refresh or confirmation discard consent; nothing is submitted.
