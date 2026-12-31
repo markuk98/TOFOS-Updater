@@ -70,3 +70,6 @@ Every selectable update has an Update available badge and current compatibility 
 
 ### Compact compatibility review (V1.40)
 Sync colours available updates against installed packages. Red means a missing requirement or major observed issue; orange means a reviewable compatibility or current health issue. Both can be selected. Review recomputes colours using the exact proposed selected versions and fresh actual runtime observations. If issues remain, one affected-component warning and Copy warnings control sit alongside confirmation. Green is projected compatibility, not proof of a running target.
+
+### Provider versus consumer compatibility (V1.41)
+A CC card reports its own incoming requirements and current health only. Reverse dependencies are reported against affected installed consumers on review rather than colouring the provider. A Core-only plan can show a green Core row and orange affected consumer rows, with one confirmation warning naming the affected consumers. Compatible selected consumer releases clear the predicted impact; unrelated current health warnings remain.

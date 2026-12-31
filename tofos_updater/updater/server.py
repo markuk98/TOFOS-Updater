@@ -283,7 +283,7 @@ def readiness_html(model,selected,primary=False):
         for i,(row,state) in enumerate(zip(model["rows"],result["rows"])):
             original="good" if row["ok"] else "major" if row.get("severity")=="red" else "warn"
             label="Covered by selection" if state["state"]=="covered" else "Selected version matches" if state["picked"] and state["state"]=="match" else "Selected version does not match" if state["picked"] else ""
-            hide=row["kind"]=="consumer" and row["ok"] and state["state"]!="issue"
+            hide=row["kind"]=="consumer"
             out.append('<li data-readiness-row="'+str(i)+'"'+(" hidden" if hide else "")+'><span class="'+original+'">'+esc(row["text"])+'</span> <b class="readiness-projection '+({"green":"good","orange":"warn","red":"major"}[state["severity"]])+'">'+esc(label)+'</b></li>')
         out.append('</ul>')
     if model.get("checked_at"):out.append('<small class="muted">Checked '+esc(model["checked_at"][11:16])+' UTC</small>')
@@ -388,7 +388,7 @@ CONFIRM_JS="""(()=>{const d=document.getElementById('restart-confirmation');if(!
 CONFIRM_HASH=base64.b64encode(hashlib.sha256(CONFIRM_JS.encode()).digest()).decode()
 BATCH_JS="""(()=>{const master=document.getElementById('select-all-eligible'),info=document.getElementById('batch-selection-count');if(!info)return;const all=Array.from(document.querySelectorAll('input[type=checkbox][form="batch-selection"][name="selected"]')),eligible=all.filter(x=>x.dataset.batchEligible==='yes');const refresh=()=>{const n=eligible.filter(x=>x.checked).length;if(master){master.checked=eligible.length>0&&n===eligible.length;master.indeterminate=n>0&&n<eligible.length}info.textContent=all.filter(x=>x.checked).length+' selected · '+eligible.length+' latest selectable'};if(master)master.addEventListener('change',()=>{if(master.checked)all.forEach(x=>{x.checked=eligible.includes(x)});else eligible.forEach(x=>{x.checked=false});refresh()});all.forEach(x=>x.addEventListener('change',()=>{if(x.checked)all.filter(y=>y!==x&&x.dataset.domain&&y.dataset.domain===x.dataset.domain).forEach(y=>y.checked=false);refresh()}));refresh()})();"""
 BATCH_HASH=base64.b64encode(hashlib.sha256(BATCH_JS.encode()).digest()).decode()
-READINESS_JS="""(()=>{const read=()=>{const marker=document.getElementById('readiness-selection'),boxes=Array.from(document.querySelectorAll('input[type=checkbox][form="batch-selection"][name="selected"]'));let selected={};try{selected=JSON.parse(marker?.dataset?.selected||'{}')}catch(_){};if(boxes.length){selected={};for(const box of boxes)if(box.checked&&box.dataset.domain)selected[box.dataset.domain]=box.value}return selected};const widgets=Array.from(document.querySelectorAll('.update-readiness[data-model]'));const refresh=()=>{const selected=read();for(const widget of widgets){let model;try{model=JSON.parse(widget.dataset.model)}catch(_){continue}let issues=0,covered=0,major=0;model.rows.forEach((row,i)=>{const picked=row.kind!=='static'?selected[row.domain]:null;const ok=picked?row.cover.includes(picked):row.ok;if(!ok){issues++;if(row.severity==='red')major++;}const matches=!!picked&&ok&&!row.ok;if(matches)covered++;const item=widget.querySelector('[data-readiness-row="'+i+'"]');if(item)item.hidden=row.kind==='consumer'&&row.ok&&ok;const badge=widget.querySelector('[data-readiness-row="'+i+'"] .readiness-projection');if(!badge)return;badge.textContent=matches?'Covered by selection':picked&&ok?'Selected version matches':picked?'Selected version does not match':'';badge.className='readiness-projection '+(ok?'good':row.severity==='red'?'major':'warn')});const title=widget.querySelector('.readiness-title');if(title){title.textContent=major?'Major issue · review':issues?'Issue · review':covered?'Ready · requirement covered by selection':'Good to go';title.className='readiness-title '+(major?'major':issues?'warn':'good')}if(widget.dataset.primary==='yes'){const card=widget.closest('.release-card');if(card&&!card.classList.contains('card-blocked')){card.classList.remove('card-current','card-review','card-eligible','card-major');card.classList.add(major?'card-major':issues?'card-review':'card-eligible');const update=card.querySelector('[data-update-label]');if(update){update.classList.remove('good','warn','major');update.classList.add(major?'major':issues?'warn':'good')}}}}};document.querySelectorAll('input[type=checkbox][form="batch-selection"][name="selected"],#select-all-eligible').forEach(box=>box.addEventListener('change',refresh));refresh()})();"""
+READINESS_JS="""(()=>{const read=()=>{const marker=document.getElementById('readiness-selection'),boxes=Array.from(document.querySelectorAll('input[type=checkbox][form="batch-selection"][name="selected"]'));let selected={};try{selected=JSON.parse(marker?.dataset?.selected||'{}')}catch(_){};if(boxes.length){selected={};for(const box of boxes)if(box.checked&&box.dataset.domain)selected[box.dataset.domain]=box.value}return selected};const widgets=Array.from(document.querySelectorAll('.update-readiness[data-model]'));const refresh=()=>{const selected=read();for(const widget of widgets){let model;try{model=JSON.parse(widget.dataset.model)}catch(_){continue}let issues=0,covered=0,major=0;model.rows.forEach((row,i)=>{const picked=row.kind!=='static'?selected[row.domain]:null;const ok=picked?row.cover.includes(picked):row.ok;if(!ok&&row.kind!=='consumer'){issues++;if(row.severity==='red')major++;}const matches=!!picked&&ok&&!row.ok;if(matches&&row.kind!=='consumer')covered++;const item=widget.querySelector('[data-readiness-row="'+i+'"]');if(item)item.hidden=row.kind==='consumer';const badge=widget.querySelector('[data-readiness-row="'+i+'"] .readiness-projection');if(!badge)return;badge.textContent=matches?'Covered by selection':picked&&ok?'Selected version matches':picked?'Selected version does not match':'';badge.className='readiness-projection '+(ok?'good':row.severity==='red'?'major':'warn')});const title=widget.querySelector('.readiness-title');if(title){title.textContent=major?'Major issue · review':issues?'Issue · review':covered?'Ready · requirement covered by selection':'Good to go';title.className='readiness-title '+(major?'major':issues?'warn':'good')}if(widget.dataset.primary==='yes'){const card=widget.closest('.release-card');if(card&&!card.classList.contains('card-blocked')){card.classList.remove('card-current','card-review','card-eligible','card-major');card.classList.add(major?'card-major':issues?'card-review':'card-eligible');const update=card.querySelector('[data-update-label]');if(update){update.classList.remove('good','warn','major');update.classList.add(major?'major':issues?'warn':'good')}}}}};document.querySelectorAll('input[type=checkbox][form="batch-selection"][name="selected"],#select-all-eligible').forEach(box=>box.addEventListener('change',refresh));refresh()})();"""
 READINESS_HASH=base64.b64encode(hashlib.sha256(READINESS_JS.encode()).digest()).decode()
 SELECTION_JS="""(()=>{const marker=document.getElementById('selection-context');if(!marker)return;const key='tofos-updater-selection:'+location.pathname,id=marker.dataset.identity,result=marker.dataset.result,feedback=document.getElementById('selection-return-status');const all=()=>Array.from(document.querySelectorAll('input[type=checkbox][form="batch-selection"][name="selected"]')).filter(x=>!x.disabled);const valid=typeof id==='string'&&/^[a-f0-9]{64}$/.test(id);try{let saved=null;try{saved=JSON.parse(sessionStorage.getItem(key))}catch(_){};const matches=valid&&saved&&saved.identity===id&&Array.isArray(saved.ids)&&saved.ids.length<=100&&saved.ids.every(x=>typeof x==='string');if((result==='refused'||result==='cancelled')&&matches){const selected=new Set(saved.ids),boxes=all();boxes.forEach(x=>{x.checked=selected.has(x.value)});const count=boxes.filter(x=>x.checked).length;if(feedback)feedback.textContent=count?'Restored '+count+' explicitly selected release'+(count===1?'':'s')+'. Review again when ready.':'No selected release is currently selectable. Review the component list.';sessionStorage.removeItem(key)}else if(result!=='review'||!matches){if(feedback&&saved&&(result==='refused'||result==='cancelled'))feedback.textContent='Previous selections were not restored because the catalogue, managed components, local files or verification changed. Select again after reviewing.';sessionStorage.removeItem(key)};document.addEventListener('submit',e=>{const form=e.target,button=e.submitter||(form&&typeof form.querySelector==='function'?form.querySelector('button[name=action]'):null),action=button?.name==='action'?button.value:'';if(action==='preview_selected'&&form?.id==='batch-selection'&&valid){const ids=all().filter(x=>x.checked).map(x=>x.value);if(ids.length<=100)sessionStorage.setItem(key,JSON.stringify({identity:id,ids}));else sessionStorage.removeItem(key)}else if(action!=='cancel')sessionStorage.removeItem(key)})}catch(_){}})();"""
 SELECTION_HASH=base64.b64encode(hashlib.sha256(SELECTION_JS.encode()).digest()).decode()
@@ -670,7 +670,7 @@ class Controller:
             s=['<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>TOFOS Updater</title><style>',CSS,'</style>']
             if self.running:s.append('<meta http-equiv="refresh" content="4">')
             elif scheduled:s.append('<meta http-equiv="refresh" content="15">')
-            s.append('</head><body><main><h1>TOFOS Updater · V1.40</h1><p class="muted">Private, version-pinned custom components</p><div class="layout"><section class="inventory">')
+            s.append('</head><body><main><h1>TOFOS Updater · V1.41</h1><p class="muted">Private, version-pinned custom components</p><div class="layout"><section class="inventory">')
             s.append('<div class="panel"><b>Core:</b> '+esc(v.get("core_version") or "Not checked")+' · <span class="'+('good' if v.get("core_health")=="RUNNING" else "warn")+'">'+esc(v.get("core_health"))+'</span><br><b>Mode:</b> '+('Writes enabled; approved releases only' if v.get("apply_enabled") else '<span class="warn">Read-only / file verification</span>'))
             if not self.running:
                 s.append(form("sync","Sync catalogue"))
@@ -823,14 +823,18 @@ class Controller:
                 s.append('<div class="panel inline-review" id="exact-plan-review" tabindex="-1" data-review-kind="'+esc(p["kind"])+'"><h2>Review '+esc(p["kind"])+' plan</h2>')
                 if p["kind"]=="apply":
                     controlled=any(x.get("first_install") or x.get("unconfigured_install") or x.get("local_baseline") or x.get("local_dependencies") for x in p["versions"])
-                    unresolved={};warning_domains=set();major_domains=set()
+                    unresolved={};warning_domains=set();major_domains=set();consumer_impacts={}
                     for item in p["versions"]:
                         d=item["domain"];model=review_models.get(d+"@"+str(item["to"]))
                         if model:
                             result=project_readiness(model,projected_selection)
-                            issues=[row["text"] for row,st in zip(model["rows"],result["rows"]) if st["state"]=="issue"]
-                            if issues:unresolved[d]=issues;warning_domains.add(d)
-                            if result["severity"]=="red":major_domains.add(d)
+                            for row,st in zip(model["rows"],result["rows"]):
+                                if st["state"]!="issue":continue
+                                affected=row["domain"] if row["kind"]=="consumer" else d
+                                unresolved.setdefault(affected,[]).append(row["text"])
+                                warning_domains.add(affected)
+                                if row["kind"]=="consumer":consumer_impacts.setdefault(affected,[]).append(row["text"])
+                                elif st["severity"]=="red":major_domains.add(d)
                         if any(item.get(k) for k in ("first_install","unconfigured_install","local_dependencies")):
                             warning_domains.add(d);unresolved.setdefault(d,[]).append("Setup or local dependency review required")
                     if controlled:s.append('<p class="warn">Review local differences or setup requirements.</p>')
@@ -883,6 +887,12 @@ class Controller:
                 if p["kind"]!="apply":s.append('<p>The bridge, MQTT, SQL data, automations and HA configuration are not changed by this installer.</p>')
                 if p["kind"]=="apply":
                     s.append(reviewed_versions_html(p["versions"],self.engine.entries,warning_domains,major_domains))
+                    outside={d:rows for d,rows in consumer_impacts.items() if d not in projected_selection}
+                    if outside:
+                        s.append('<section class="review-versions" id="review-consumer-impact"><h3>Installed consumers affected</h3><ul>')
+                        for d in sorted(outside):
+                            s.append('<li class="review-row-orange"><span class="review-version-name">'+esc(d)+'</span><span class="warn">⚠ Compatibility issue</span></li>')
+                        s.append('</ul></section>')
                 trial_rollback=p["kind"]=="rollback" and j and j.get("trial")=="CANARY"
                 can_confirm=bool(v.get("apply_enabled") and not trial_rollback and (p["kind"]=="rollback" or p.get("ids")))
                 if p["kind"]=="keep":can_confirm=bool(j and j.get("phase")=="DEGRADED" and v.get("apply_enabled"))
@@ -1060,7 +1070,9 @@ class Controller:
             dock_preview=self.preview
             if p and p.get("kind")=="apply" and p.get("versions"):
                 models=[review_models.get(item["domain"]+"@"+str(item["to"])) for item in p["versions"]]
-                statuses=[project_readiness(model,projected_selection)["severity"] if model else "orange" for model in models]
+                projections=[project_readiness(model,projected_selection) if model else {"severity":"orange","impact":0} for model in models]
+                statuses=[result["severity"] for result in projections]
+                if any(result["impact"] for result in projections):statuses.append("orange")
                 controlled=any(any(item.get(k) for k in ("first_install","unconfigured_install","local_dependencies","local_baseline")) for item in p["versions"])
                 severity="red" if "red" in statuses else "orange" if controlled or "orange" in statuses else "green"
                 dock_preview={**p,"review_severity":severity,"readiness_covered":severity=="green" and bool(p.get("dependency_warnings"))}

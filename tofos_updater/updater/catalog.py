@@ -648,21 +648,24 @@ def operator_readiness(entries,installed,core,runtime_warnings):
             if cd==d or not row.get("installed_version") or baseline_id(row):continue
             candidates=[x for x in entries.values() if x["domain"]==cd and x["manifest_version"]==row.get("installed_version")]
             if any(dep["domain"]==d for x in candidates for dep in x["dependencies"]):
-                fixed(cd+" installed dependency identity is unverified")
+                cover=[candidate for candidate in by_domain.get(cd,[]) if (edges:=[x for x in entries[candidate]["dependencies"] if x["domain"]==d]) and all(e["manifest_version"] in dependency_versions(x) for x in edges)]
+                rows.append({"kind":"consumer","domain":cd,"ok":False,"text":cd+" installed dependency identity is unverified","cover":cover})
         out[ident]={"domain":d,"id":ident,"rows":rows}
     return out
 
 def project_readiness(model,selected):
     """Selection affects only declared version requirements; never runtime health."""
-    projected=[];covered=0;issues=0;major=0
+    projected=[];covered=0;issues=0;major=0;impact=0
     for row in model["rows"]:
         picked=selected.get(row["domain"]) if row["kind"]!="static" else None
         ok=picked in row["cover"] if picked else row["ok"]
         state="covered" if picked and ok and not row["ok"] else "match" if ok else "issue"
-        if state=="covered":covered+=1
+        if state=="covered" and row["kind"]!="consumer":covered+=1
         severity="green" if ok else row.get("severity","orange")
         if not ok:
-            issues+=1
-            if severity=="red":major+=1
+            if row["kind"]=="consumer":impact+=1
+            else:
+                issues+=1
+                if severity=="red":major+=1
         projected.append({"state":state,"picked":picked,"severity":severity})
-    return {"ready":issues==0,"covered":covered,"issues":issues,"severity":"red" if major else "orange" if issues else "green","rows":projected}
+    return {"ready":issues==0,"covered":covered,"issues":issues,"impact":impact,"severity":"red" if major else "orange" if issues else "green","rows":projected}

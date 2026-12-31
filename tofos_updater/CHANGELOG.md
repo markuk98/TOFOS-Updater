@@ -1,3 +1,7 @@
+## V1.41
+- Distinguish a provider's own dependency and runtime checks from compatibility impact on installed consumers. A healthy Core can show green even when older consumers declare its previous version.
+- Review lists affected consumers separately and orange, clearing that warning when exact compatible consumer updates are selected. No installation behavior changes.
+
 ## V1.40
 - Green, orange and red update and plan backgrounds; missing requirements and explicit runtime failures are major advisory issues.
 - Review computes the proposed environment from fresh inventory and runtime observations, retains exact selections, and puts a single affected-CC warning and copy button next to confirm. No transaction policy changes.
