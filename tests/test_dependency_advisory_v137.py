@@ -27,7 +27,7 @@ def test_declared_reverse_conflict_warn_and_explicit_apply(self):
     ctl=Controller(self.engine);ctl.post({"csrf":[ctl.csrf],"action":["preview_selected"],"selected":[self.pairs[1][0]["id"]]})
     p=ctl.preview;page=ctl.render().decode()
     self.assertEqual(p["ids"],[self.pairs[1][0]["id"]])
-    self.assertIn("Dependency warning:",page);self.assertIn("You decide whether to continue",page)
+    self.assertIn("Dependency warning:",page);self.assertNotIn("You decide whether to continue",page);self.assertEqual(page.count('id="confirm-advisory"'),1)
     self.assertEqual(p["dependency_warnings"][0]["consumer"],t.B)
     self.assertEqual(p["dependency_warnings"][0]["provider"],t.A)
     self.assertEqual(p["dependency_warnings"][0]["observed"],"1.0.1")

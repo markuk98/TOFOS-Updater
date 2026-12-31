@@ -291,7 +291,7 @@ def readiness_html(model,selected,primary=False):
 
 def reviewed_versions_html(versions,entries,warning_domains=()):
     """Display only exact reviewed apply rows; a tick describes preview, not installation."""
-    out=['<section class="review-versions" id="review-versions" aria-label="Updates in reviewed plan"><h3>Updates in this plan · '+esc(len(versions))+'</h3><p class="muted">✓ Plan checked · not installed yet. Review any warnings below.</p><ul>']
+    out=['<section class="review-versions" id="review-versions" aria-label="Updates in reviewed plan"><h3>Updates in this plan · '+esc(len(versions))+'</h3><p class="muted">Plan checked · not installed yet</p><ul>']
     for row in versions:
         domain=row["domain"]
         ident=domain+"@"+str(row["to"])
@@ -408,9 +408,9 @@ def dock_status(message,job_label,running,preview,j,scheduled,copy_error,selecti
         if preview.get("kind")=="apply":
             issues=preview.get("dependency_warnings") or preview.get("runtime_warnings") or any(any(row.get(k) for k in ("first_install","unconfigured_install","local_baseline","local_dependencies")) for row in preview.get("versions",[]))
             if preview.get("readiness_covered") and not preview.get("runtime_warnings") and not any(any(row.get(k) for k in ("first_install","unconfigured_install","local_baseline","local_dependencies")) for row in preview.get("versions",[])):
-                return "success","Good to go · requirements covered","Review current warnings and confirm",message
-            if issues:return "waiting","Issue · review warnings","Your decision whether to proceed",message
-            return "success","Good to go","Review and confirm your selection",message
+                return "success","Good to go · requirements covered","",message
+            if issues:return "waiting","Issue · review warnings","",message
+            return "success","Good to go","",message
         return "waiting","Review ready",job_label or "Review the exact plan",message
     if scheduled:return "waiting","Verifying","Waiting for runtime evidence",j.get("detail") or message
     if phase in ("DEGRADED","MANUAL_RECOVERY"):
@@ -660,7 +660,7 @@ class Controller:
             if not clear_for_update and self.message in ("Completed",phase):
                 display_message="Job finished. Transaction remains "+str(phase)+"; review the selection lock below."
             csrf='<input type="hidden" name="csrf" value="'+esc(self.csrf)+'">'
-            restart_choice='<label><input type="checkbox" name="auto_restart" value="yes"> Restart HA automatically after installing</label>'
+            restart_choice='<label><input type="checkbox" name="auto_restart" value="yes"> Restart HA automatically after installing</label><small class="muted">Unchecked: restart manually.</small>'
             def form(action,label,content="",secondary=False):
                 return '<form method="post" action="">'+csrf+content+'<button '+('class="secondary" ' if secondary else '')+'name="action" value="'+esc(action)+'">'+esc(label)+'</button></form>'
             s=['<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>TOFOS Updater</title><style>',CSS,'</style>']
@@ -814,9 +814,8 @@ class Controller:
                 s.append('<div class="panel inline-review" id="exact-plan-review" tabindex="-1" data-review-kind="'+esc(p["kind"])+'"><h2>Review '+esc(p["kind"])+' plan</h2>')
                 if p["kind"]=="apply":
                     controlled=any(x.get("first_install") or x.get("unconfigured_install") or x.get("local_baseline") or x.get("local_dependencies") for x in p["versions"])
-                    if controlled and p.get("operator_selected"):s.append('<p class="warn"><b>Review local differences or setup requirements.</b> Exact files will be backed up; you choose whether to restart now or later.</p>')
-                    elif controlled:s.append('<p class="restart-banner"><b>Manual restart required.</b> This plan includes a first/files-only installation or local file differences. Confirm the files below, then press Restart HA when installation finishes. No automatic restart will occur.</p>')
-                    else:s.append('<p class="muted"><b>Restart choice:</b> use the checkbox beside the final confirmation. Checked = automatic restart after configuration passes; unchecked = manual restart.</p>')
+                    uncovered_dependency=False
+                    if controlled:s.append('<p class="warn">Review local differences or setup requirements.</p>')
                 if p["kind"]=="apply":
                     for warning in p.get("dependency_warnings",[]):
                         reason=warning.get("reason","selected or installed")
@@ -825,14 +824,15 @@ class Controller:
                             detail="Currently installed provider: "+str(warning["observed"] or "not installed")+"."
                             covered=warning.get("selected_provider") in warning["accepted"]
                         elif reason=="Currently installed consumer declares a different dependency":
-                            detail="The installed consumer's catalogue declaration differs from your selected provider version "+str(warning["observed"] or "unknown")+"."
+                            detail="Selected provider: "+str(warning["observed"] or "unknown")+"."
                             consumer_target=self.engine.entries.get(projected_selection.get(warning["consumer"]),{})
                             edges=[x for x in consumer_target.get("dependencies",[]) if x["domain"]==warning["provider"]]
                             covered=bool(edges) and all(warning.get("selected_provider") in dependency_versions(x) for x in edges)
                         else:detail=reason+": "+str(warning["observed"] or "absent")+"."
-                        s.append('<p class="warn"><b>Dependency warning:</b> '+esc(warning["consumer"])+' declares '+esc(warning["provider"])+' '+esc("/".join(warning["accepted"]) or "unverified")+'. '+esc(detail)+(' Selected provider: '+esc(warning["selected_provider"])+'.' if warning.get("selected_provider") and reason!="Currently installed consumer declares a different dependency" else '')+(' Selected consumer: '+esc(warning["selected_consumer"])+'.' if warning.get("selected_consumer") else '')+(' <b class="good">Covered by selection (declared versions).</b>' if covered else ' This is a catalogue warning, not proof of failure.')+' You decide whether to continue.</p>')
+                        uncovered_dependency |= not covered
+                        s.append('<p class="'+('muted' if covered else 'warn')+'"><b>Dependency warning:</b> '+esc(warning["consumer"])+' declares '+esc(warning["provider"])+' '+esc("/".join(warning["accepted"]) or "unverified")+' · '+esc(detail)+(' Selected provider: '+esc(warning["selected_provider"])+'.' if warning.get("selected_provider") and reason!="Currently installed consumer declares a different dependency" else '')+(' Selected consumer: '+esc(warning["selected_consumer"])+'.' if warning.get("selected_consumer") else '')+(' <b class="good">Covered by selection (declared versions).</b>' if covered else '')+'</p>')
                     for domain,warning in p.get("runtime_warnings",{}).items():
-                        s.append('<p class="warn"><b>'+esc(domain)+'</b>: runtime health/identity warning '+esc(warning)+'. Continuing is allowed; a restart can interrupt a running trial.</p>')
+                        s.append('<p class="warn"><b>'+esc(domain)+'</b>: runtime health/identity warning '+esc(warning)+'.</p>')
                     if p.get("dependency_warnings") or p.get("runtime_warnings"):
                         warnings=json.dumps({"dependencies":p.get("dependency_warnings",[]),"runtime":p.get("runtime_warnings",{})},indent=2)
                         s.append(copy_error_html(warnings).replace("Copy error","Copy warnings"))
@@ -847,14 +847,13 @@ class Controller:
                     ids=''.join('<input type="hidden" name="selected" value="'+esc(i)+'">' for i in p["ids"])
                     first=[x.get("first_install") or x.get("unconfigured_install") for x in p["versions"] if x.get("first_install") or x.get("unconfigured_install")]
                     if first:
-                        s.append('<p class="warn">A first/files-only installation needs separate setup after restart.'+(' Choose restart policy below.' if p.get("operator_selected") else ' Explicit restart required.')+'</p>')
+                        s.append('<p class="warn">First installation requires setup after restart.</p>')
                         for x in p["versions"]:
                             spec=x.get("first_install") or x.get("unconfigured_install")
                             if spec:s.append('<p class="warn"><b>'+esc(x["domain"])+'</b>: '+esc(spec["post_install"])+'</p>')
                     elif any(x.get("local_baseline") or x.get("local_dependencies") for x in p["versions"]):
-                        s.append('<p class="warn">Local files differ from the catalogue. The exact current folder will be backed up and restored on rollback. Review the differences above; '+('you decide restart timing.' if p.get("operator_selected") else 'explicit restart required.')+'</p>')
-                    else:s.append('<p class="muted">Choose whether to restart in the confirmation below.</p>')
-                    s.append('<p>Install files and check configuration, then '+('use explicit Restart HA. Setup and runtime acceptance remain separate.' if not p.get("operator_selected") and (first or any(x.get("local_baseline") or x.get("local_dependencies") for x in p["versions"])) else 'restart once automatically if checked; otherwise wait for explicit Restart HA.')+'</p>')
+                        s.append('<p class="warn">Local files differ; originals will be backed up.</p>')
+
                 elif p["kind"]=="pending":s.append('<p>'+('Restart HA once after rechecking pending files and configuration.' if p["action"]=="restart" else 'Restore verified original files without a restart if original runtime is still verified.')+'</p>')
                 elif p["kind"]=="restore_accept":
                     s.append('<p class="good"><b>Original files and running versions verified.</b> Accepting records the restored baseline and unlocks selection, without moving files or restarting. Backups and journal are retained.</p>')
@@ -865,7 +864,7 @@ class Controller:
                     if str(p.get("activation_evidence","")).startswith("DAIKIN_POST_SETUP_VERIFIED_"):s.append('<p class="good">Daikin exact files and disconnected read-only configuration entry verified. Keep this setup without restarting. Physical commissioning remains separate; no successful restart acknowledgement is invented.</p>')
                     if p.get("activation_evidence")=="TARGET_RUNTIME_VERIFIED_RESTART_ACK_UNCERTAIN":s.append('<p class="warn">Restart acknowledgement was uncertain. Every distinct target runtime is now verified; the original versions are ruled out. Keeping files records this evidence, not a successful restart acknowledgement.</p>')
                 else:s.append('<p>Restore verified backup and request one normal Core restart.</p>')
-                s.append('<p>The bridge, MQTT, SQL data, automations and HA configuration are not changed by this installer.</p>')
+                if p["kind"]!="apply":s.append('<p>The bridge, MQTT, SQL data, automations and HA configuration are not changed by this installer.</p>')
                 if p["kind"]=="apply":
                     warning_domains=set(p.get("runtime_warnings",{}))
                     for item in p["versions"]:
@@ -895,6 +894,8 @@ class Controller:
                             else:
                                 content+='<p class="warn"><b>Manual restart required:</b> install files now, then use Restart HA.</p>'
                                 label="Confirm install (restart separately)" if any(x.get("original_absent") for x in p["versions"]) else "Confirm exact plan (restart separately)"
+                        if p["kind"]=="apply" and (uncovered_dependency or p.get("runtime_warnings")):
+                            content+='<p class="warn" id="confirm-advisory">Warnings present. Continue at your own risk.</p>'
                         s.append(form("confirm",label,content))
                     s.append(form("cancel","Cancel",secondary=True))
                 s.append('</div>')

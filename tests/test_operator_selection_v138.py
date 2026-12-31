@@ -24,7 +24,7 @@ def test_exact_operator_ui_visible_preselection_warnings(self):
     self.assertEqual(ctl.preview["ids"],[aid])
     self.assertTrue(ctl.preview["dependency_warnings"])
     page=ctl.render().decode()
-    self.assertIn("Dependency warning:",page);self.assertIn("Your decision whether to proceed",page)
+    self.assertIn("Dependency warning:",page);self.assertNotIn("Your decision whether to proceed",page);self.assertEqual(page.count('id="confirm-advisory"'),1)
     self.assertIn('class="warn" aria-label="Warning to review"',page)
     self.assertIn("Confirm exact plan",page)
     ctl.post({"csrf":[ctl.csrf],"action":["cancel"]})
@@ -35,6 +35,8 @@ def test_exact_operator_ui_visible_preselection_warnings(self):
     ctl.post({"csrf":[ctl.csrf],"action":["preview_selected"],"selected":[aid,bid]})
     self.assertEqual(ctl.preview["ids"],[aid,bid])
     self.assertTrue(ctl.preview["dependency_warnings"],"Covered current installed warning remains visible")
+    page=ctl.render().decode();self.assertNotIn('id="confirm-advisory"',page)
+    self.assertIn("Covered by selection",page)
     self.assertEqual(self.supervisor.calls.count("restart"),0)
 
 def test_exact_operator_confirms_only_selected_provider(self):
