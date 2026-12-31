@@ -384,8 +384,8 @@ def dock_status(message,job_label,running,preview,j,scheduled,copy_error,selecti
     if phase in ("DEGRADED","MANUAL_RECOVERY"):
         return "error","Recovery required",j.get("detail") or "Review installed version",message
     if phase=="RESTART_PENDING":return "waiting","Restart pending","Review or cancel the pending update",j.get("detail") or message
-    if phase=="COMPLETED" and j.get("functional_acceptance_pending"):
-        return "waiting","Functional review","Files verified; functional acceptance pending",j.get("detail") or message
+    if phase=="COMPLETED" and (j.get("functional_acceptance_pending") or j.get("activation_evidence")=="TARGET_RUNTIME_VERIFIED_RESTART_ACK_UNCERTAIN"):
+        return "waiting","Complete with warnings","Files and versions verified; review warnings",j.get("detail") or message
     if phase=="ABORTED" and message in ("Completed","ABORTED"):
         return "error","Update stopped",job_label or "See transaction",j.get("detail") or message
     if phase=="ROLLED_BACK" and message in ("Completed","ROLLED_BACK"):
@@ -554,7 +554,7 @@ class Controller:
                     auto_restart=choice==["yes"]
                     manual=any(x.get("first_install") or x.get("unconfigured_install") or x.get("local_baseline") or x.get("local_dependencies") for x in p["versions"])
                     require(not auto_restart or not manual,"RESTART_POLICY_INVALID")
-                    payload={k:v for k,v in p.items() if k not in ("kind","plan_hash")}
+                    payload={k:v for k,v in p.items() if k not in ("kind","plan_hash","runtime_warnings")}
                     require(hash_bytes(canonical(payload))==p["plan_hash"],"STALE_OR_EMPTY_PLAN")
                     payload["auto_restart"]=auto_restart
                     p={**payload,"kind":"apply","plan_hash":hash_bytes(canonical(payload))}
@@ -596,7 +596,7 @@ class Controller:
             s=['<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>TOFOS Updater</title><style>',CSS,'</style>']
             if self.running:s.append('<meta http-equiv="refresh" content="4">')
             elif scheduled:s.append('<meta http-equiv="refresh" content="15">')
-            s.append('</head><body><main><h1>TOFOS Updater · V1.35</h1><p class="muted">Private, version-pinned custom components</p><div class="layout"><section class="inventory">')
+            s.append('</head><body><main><h1>TOFOS Updater · V1.36</h1><p class="muted">Private, version-pinned custom components</p><div class="layout"><section class="inventory">')
             s.append('<div class="panel"><b>Core:</b> '+esc(v.get("core_version") or "Not checked")+' · <span class="'+('good' if v.get("core_health")=="RUNNING" else "warn")+'">'+esc(v.get("core_health"))+'</span><br><b>Mode:</b> '+('Writes enabled; approved releases only' if v.get("apply_enabled") else '<span class="warn">Read-only / file verification</span>'))
             if not self.running:
                 s.append(form("sync","Sync catalogue"))
@@ -739,6 +739,9 @@ class Controller:
                     controlled=any(x.get("first_install") or x.get("unconfigured_install") or x.get("local_baseline") or x.get("local_dependencies") for x in p["versions"])
                     if controlled:s.append('<p class="restart-banner"><b>Manual restart required.</b> This plan includes a first/files-only installation or local file differences. Confirm the files below, then press Restart HA when installation finishes. No automatic restart will occur.</p>')
                     else:s.append('<p class="muted"><b>Restart choice:</b> use the checkbox beside the final confirmation. Checked = automatic restart after configuration passes; unchecked = manual restart.</p>')
+                if p["kind"]=="apply":
+                    for domain,warning in p.get("runtime_warnings",{}).items():
+                        s.append('<p class="warn"><b>'+esc(domain)+'</b>: current runtime version verified, functional warning '+esc(warning.split(":",1)[-1])+'. Continuing is allowed; a running trial may be interrupted by restart.</p>')
                 technical='<pre>'+rowtext({k:p[k] for k in p if k in ("versions","core","plan_hash","action","ids","probes","activation_evidence")})+'</pre>'
                 if p["kind"]=="apply":
                     removed=sum(sum(not is_cache(path) for path in x.get("removed",[])) for x in p["versions"])

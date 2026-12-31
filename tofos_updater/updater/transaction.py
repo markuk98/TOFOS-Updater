@@ -153,7 +153,7 @@ class Engine:
         try:j=self.read()
         except Exception:return {"phase":"MANUAL_RECOVERY","detail":"JOURNAL_INVALID"}
         if j is None:return None
-        return {k:j.get(k) for k in ("id","phase","detail","updated","events","versions","rollback_probes","trial","auto_restart","pending_since","restarts","functional_acceptance_pending","activation_evidence","automatic_verification")}
+        return {k:j.get(k) for k in ("id","phase","detail","updated","events","versions","rollback_probes","trial","auto_restart","pending_since","restarts","functional_acceptance_pending","activation_evidence","automatic_verification","runtime_warnings")}
     def _write(self,j,phase,detail):
         j["phase"]=phase;j["detail"]=detail;j["updated"]=utc()
         j.setdefault("events",[]).append({"utc":j["updated"],"phase":phase,"detail":detail})
@@ -331,7 +331,21 @@ class Engine:
                         "PENDING_DEPENDENCY_REVERSE_UNPROVEN:"+domain)
                 self._new_reverse_rollback_compatible(domain,record,j)
 
-    def _require_runtime(self,base,config,state,code,*,registration_only=False):
+    @staticmethod
+    def _runtime_identity_verified(result):
+        return result == "LOADED_VERSION_VERIFIED" or result.startswith("LOADED_VERSION_NOT_READY:")
+
+    def _installation_probe(self,entry,cfg,boundary=None):
+        """Version/registration evidence is separate from functional readiness.
+        Never soften missing, stale or mismatched runtime identity."""
+        result=self.supervisor.runtime_probe(entry,cfg,boundary)
+        if result=="NOT_READY":
+            # Older fixture/legacy probe implementations may not support review.
+            try:result=self.supervisor.runtime_probe(entry,cfg,boundary,review_not_ready=True)
+            except TypeError:pass
+        return result
+
+    def _require_runtime(self,base,config,state,code,*,registration_only=False,advisory=False):
         domain=base["domain"]
         detail={}
         if state!="RUNNING":result="CORE_"+state if state in {"STARTING","RECOVERY","UNKNOWN","AUTH_FAILED","UNAVAILABLE"} else "CORE_NOT_READY"
@@ -340,6 +354,10 @@ class Engine:
             result,detail=self.supervisor.runtime_probe_observation(base,config)
         else:result=self.supervisor.runtime_probe(base,config)
         if result=="LOADED_VERSION_VERIFIED":return
+        if advisory and state=="RUNNING" and not registration_only and result=="NOT_READY":
+            try:reviewed=self.supervisor.runtime_probe(base,config,review_not_ready=True)
+            except TypeError:reviewed=result
+            if reviewed.startswith("LOADED_VERSION_NOT_READY:"):return reviewed
         expected=base.get("runtime_version") or base.get("manifest_version") or "registered component"
         states=base.get("runtime_states") or []
         kind=base.get("runtime_probe_kind")
@@ -360,7 +378,7 @@ class Engine:
         else:msg+="\nCheck the integration status and source availability, then refresh and preview again when healthy. No automatic retry or restart."
         raise Rejected(code+":"+domain,msg)
 
-    def preview(self,selected=None,canary=False,auto_restart=True):
+    def preview(self,selected=None,canary=False,auto_restart=True,*,collect_warnings=True):
         require(type(auto_restart) is bool,"RESTART_POLICY_INVALID")
         require(self.catalogue is not None,"SYNC_REQUIRED")
         self._check_clear()
@@ -390,7 +408,7 @@ class Engine:
                 require(not auto_restart,"LOCAL_BASELINE_EXPLICIT_RESTART_REQUIRED","Review warning: "+d+" has local file differences (see Local file comparison). Turn off automatic HA restart and preview selected together. Exact local files will be backed up.")
                 state,config=self.supervisor.health()
                 if not e.get("unconfigured_install") or state!="RUNNING":
-                    self._require_runtime(self.entries[baseline_id(row)],config,state,"ORIGINAL_RUNTIME_NOT_VERIFIED")
+                    self._require_runtime(self.entries[baseline_id(row)],config,state,"ORIGINAL_RUNTIME_NOT_VERIFIED",advisory=not canary)
             for dep in e["dependencies"]:
                 if any(self.entries[i]["domain"]==dep["domain"] for i in ids):continue
                 rd=inst.get(dep["domain"],{})
@@ -399,7 +417,16 @@ class Engine:
                     state,config=self.supervisor.health()
                     base=self.entries[baseline_id(rd)]
                     self._require_runtime(base,config,state,"DEPENDENCY_RUNTIME_NOT_VERIFIED",registration_only=True)
-                    if base.get("runtime_entity") or base.get("runtime_probe_kind"):self._require_runtime(base,config,state,"DEPENDENCY_RUNTIME_NOT_VERIFIED")
+                    if base.get("runtime_entity") or base.get("runtime_probe_kind"):self._require_runtime(base,config,state,"DEPENDENCY_RUNTIME_NOT_VERIFIED",advisory=not canary)
+        warnings={}
+        if not canary and collect_warnings:
+            state,cfg=self.supervisor.health()
+            if state=="RUNNING":
+                for ident in ids:
+                    e=self.entries[ident];base=self.entries.get(baseline_id(inst[e["domain"]]),{})
+                    if not e.get("unconfigured_install") and base:
+                        outcome=self._installation_probe(base,cfg)
+                        if outcome.startswith("LOADED_VERSION_NOT_READY:"):warnings[e["domain"]]=outcome
         versions=[{"domain":self.entries[i]["domain"],"from":inst[self.entries[i]["domain"]]["installed_version"],"to":self.entries[i]["manifest_version"],
                    "source_commit":self.entries[i]["source_commit"],"source_repository":self.entries[i].get("source_repo",REPO),"source_root":self.entries[i]["source_root"],
                    "file_count":len(self.entries[i]["files"]),
@@ -412,7 +439,7 @@ class Engine:
         plan={"catalogue":dict(self.catalogue),"core":core,"ids":ids,"installed":inst,"managed_domains":sorted(self.allowed),"versions":versions,"auto_restart":auto_restart}
         if canary:plan["trial"]="CANARY"
         else:plan["dependency_review"]=self._dependency_review(ids,inst)
-        return dict(plan,plan_hash=hash_bytes(canonical(plan)))
+        return dict(plan,plan_hash=hash_bytes(canonical(plan)),runtime_warnings=warnings)
     def download_only(self,ident):
         require(self.catalogue is not None,"SYNC_REQUIRED")
         require(ident in self.entries,"UNKNOWN_RELEASE")
@@ -448,23 +475,25 @@ class Engine:
             self._check_clear()
             # Re-fetch current catalogue and exact local tree after approval, not stale data.
             self.sync()
-            plan=self.preview(selected,canary=canary,auto_restart=auto_restart)
+            plan=self.preview(selected,canary=canary,auto_restart=auto_restart,collect_warnings=False)
             require(plan_hash==plan["plan_hash"] and bool(plan["ids"]),"STALE_OR_EMPTY_PLAN")
             state,config=self.supervisor.health()
             require(state=="RUNNING" and self.supervisor.migration() is False,"CORE_NOT_READY_OR_MIGRATION")
-            owners=[]
-            # No apply to an already unhealthy selected owner.
+            owners=[];runtime_warnings={}
+            # A known running version with functional warnings is installable.
             for ident in plan["ids"]:
                 e=self.entries[ident];d=e["domain"]
                 base=self.entries.get(baseline_id(plan["installed"][d]),{})
                 if e.get("unconfigured_install"):self._check_unconfigured([e],config)
-                else:self._require_runtime(base,config,state,"ORIGINAL_RUNTIME_NOT_VERIFIED")
+                else:
+                    warning=self._require_runtime(base,config,state,"ORIGINAL_RUNTIME_NOT_VERIFIED",advisory=not canary)
+                    if warning:runtime_warnings[d]=warning
                 tree=scan_tree(self.live/d)
                 require(fingerprint(tree)==plan["installed"][d]["fingerprint"],"ORIGINAL_CHANGED")
                 require(tree is not None or e.get("unconfigured_install") and e["unconfigured_install"]["allow_absent"],"ORIGINAL_CHANGED")
                 owners.append({"domain":d,"original":tree,"target_identity":release_identity(e),"release_id":ident,**({"first_install":e["first_install"]} if e.get("first_install") else {}),**({"unconfigured_install":e["unconfigured_install"],"original_absent":tree is None} if e.get("unconfigured_install") else {}),"target_probe":{k:e.get(k) for k in ("domain","runtime_entity","runtime_version","runtime_states","read_only_probe","runtime_probe_kind")},"original_probe":{k:base.get(k) for k in ("domain","runtime_entity","runtime_version","runtime_states","read_only_probe","runtime_probe_kind")}})
             j={"schema":1,"id":uuid.uuid4().hex,"plan_hash":plan_hash,"catalogue":plan["catalogue"],"core":plan["core"],
-               "owners":owners,"versions":plan["versions"],"restarts":0,"events":[],"created":utc(),"auto_restart":auto_restart}
+               "owners":owners,"versions":plan["versions"],"restarts":0,"events":[],"created":utc(),"auto_restart":auto_restart,"runtime_warnings":runtime_warnings}
             if canary:j["trial"]="CANARY";require(canary_journal(j),"CANARY_JOURNAL_SCOPE_INVALID")
             else:j["dependency_review"]=plan["dependency_review"]
             work=self.work/j["id"];private=self.trans/j["id"]
@@ -556,7 +585,7 @@ class Engine:
             state,cfg=self.supervisor.health()
             require(state=="RUNNING" and cfg.get("version")==j["core"] and self.supervisor.migration() is False,
                     "RESTART_RUNTIME_NOT_READY")
-            require(all(self.supervisor.runtime_probe(o["original_probe"],cfg)=="LOADED_VERSION_VERIFIED"
+            require(all(self._runtime_identity_verified(self._installation_probe(o["original_probe"],cfg))
                         for o in j["owners"] if not o.get("unconfigured_install")),
                     "RESTART_ORIGINAL_RUNTIME_CHANGED")
         # Record the one authorized attempt before the network call.
@@ -611,9 +640,10 @@ class Engine:
             except Rejected as exc:
                 self._write(j,"MANUAL_RECOVERY","Unconfigured install no longer inactive; "+str(exc));return "REVIEW"
             if not active:return "ORIGINAL"
-        target={o["domain"]:self.supervisor.runtime_probe(o["target_probe"],cfg,activation_boundary or j.get("activation_boundary") or j["pending_since"]) for o in active}
-        original={o["domain"]:self.supervisor.runtime_probe(o["original_probe"],cfg) for o in active}
-        if all(x=="LOADED_VERSION_VERIFIED" for x in target.values()):
+        probe=self.supervisor.runtime_probe if j.get("trial")=="CANARY" else self._installation_probe
+        target={o["domain"]:probe(o["target_probe"],cfg,activation_boundary or j.get("activation_boundary") or j["pending_since"]) for o in active}
+        original={o["domain"]:probe(o["original_probe"],cfg) for o in active}
+        if all(self._runtime_identity_verified(x) for x in target.values()):
             if not allow_external_completion:
                 j["rollback_probes"]=target
                 self._write(j,"MANUAL_RECOVERY","External activation detected during failed/unverified configuration or dependency review; no restart or restore")
@@ -623,9 +653,10 @@ class Engine:
                 except (Rejected,OSError) as exc:
                     self._write(j,"MANUAL_RECOVERY","External activation dependency/release review required; "+str(exc));return "REVIEW"
             j["rollback_probes"]={**target,**{o["domain"]:"UNCONFIGURED_FILES_VERIFIED" for o in inactive}}
+            j["functional_acceptance_pending"]={d:v for d,v in target.items() if v.startswith("LOADED_VERSION_NOT_READY:")}
             self._write(j,"COMPLETED","Fresh active runtime and inactive files verified after external activation; no updater restart issued" if inactive else "Fresh target runtime verified after external activation; no updater restart issued")
             return "COMPLETE"
-        if all(x=="LOADED_VERSION_VERIFIED" for x in original.values()):
+        if all(self._runtime_identity_verified(x) for x in original.values()):
             return "ORIGINAL"
         # Unknown/partial activation is not safe to restart or restore automatically.
         j["rollback_probes"]=target
@@ -659,7 +690,7 @@ class Engine:
                 require(baseline_id(rd)==dep["domain"]+"@"+dep["version"],"PENDING_DEPENDENCY_CHANGED:"+dep["domain"])
                 state,config=self.supervisor.health();base=self.entries[baseline_id(rd)]
                 self._require_runtime(base,config,state,"PENDING_DEPENDENCY_RUNTIME_NOT_VERIFIED",registration_only=True)
-                if base.get("runtime_entity") or base.get("runtime_probe_kind"):self._require_runtime(base,config,state,"PENDING_DEPENDENCY_RUNTIME_NOT_VERIFIED")
+                if base.get("runtime_entity") or base.get("runtime_probe_kind"):self._require_runtime(base,config,state,"PENDING_DEPENDENCY_RUNTIME_NOT_VERIFIED",advisory=True)
             require(isinstance(e,dict) and not e.get("not_allowed") and not e.get("runtime_probe_unsupported") and release_identity(e)==o["target_identity"] and e["source_commit"]==v["source_commit"] and e.get("source_repo",REPO)==v.get("source_repository",REPO),"PENDING_RELEASE_CHANGED")
             if j.get("trial")=="CANARY":
                 check_canary_entry(e,CANARY_TARGET)
@@ -754,11 +785,23 @@ class Engine:
     def _after_restart(self,j,allow_auto_rollback):
         state,cfg=self._wait_core()
         if state=="RUNNING":
-            probes={o["domain"]:self._probe_owner(o,cfg,True,j.get("restart_requested_at")) for o in j["owners"]}
+            probes={o["domain"]:(self._probe_owner(o,cfg,True,j.get("restart_requested_at")) if o.get("unconfigured_install") or j.get("trial")=="CANARY" else self._installation_probe(o["target_probe"],cfg,j.get("restart_requested_at"))) for o in j["owners"]}
             j["rollback_probes"]=probes
             disk_ok=all(code_identity(scan_tree(self.live/o["domain"]))==o["target_identity"] for o in j["owners"])
-            if allow_auto_rollback and cfg.get("version")==j["core"] and disk_ok and all(x in ("LOADED_VERSION_VERIFIED","UNCONFIGURED_FILES_VERIFIED") for x in probes.values()):
+            exact=cfg.get("version")==j["core"] and disk_ok and all(self._runtime_identity_verified(x) or x=="UNCONFIGURED_FILES_VERIFIED" for x in probes.values())
+            # A lost restart reply isn't itself a failure: every distinct target
+            # must be fresh, and the original version must be ruled out. Never
+            # infer a reboot merely from Core being reachable.
+            ack_uncertain=False
+            if exact and not allow_auto_rollback and j.get("trial")!="CANARY" and all(not o.get("unconfigured_install") and not o.get("first_install") and version(o["original_probe"].get("runtime_version"))!=version(o["target_probe"].get("runtime_version")) for o in j["owners"]):
+                ack_uncertain=all(self._installation_probe(o["original_probe"],cfg)=="VERSION_MISMATCH" for o in j["owners"])
+            if exact and (allow_auto_rollback or ack_uncertain):
                 detail="Core ready; unconfigured CC files verified. Setup remains separate; no runtime/actuation acceptance." if all(o.get("unconfigured_install") for o in j["owners"]) else "Core ready; active CC versions and unconfigured CC files verified. Setup remains separate." if any(o.get("unconfigured_install") for o in j["owners"]) else "Core ready; selected runtime versions verified"
+                j["functional_acceptance_pending"]={d:v for d,v in probes.items() if v.startswith("LOADED_VERSION_NOT_READY:")}
+                if j["functional_acceptance_pending"]:detail="Core ready; exact files and runtime versions verified; functional warnings remain"
+                if ack_uncertain:
+                    j["activation_evidence"]="TARGET_RUNTIME_VERIFIED_RESTART_ACK_UNCERTAIN"
+                    detail+="; restart response uncertain (fresh target versions verified)"
                 self._write(j,"COMPLETED",detail)
             else:self._write(j,"DEGRADED","Core running; one or more versions, restart outcome or files not verified; review")
             return
@@ -914,11 +957,11 @@ class Engine:
             if o.get("unconfigured_install"):
                 result=self._probe_owner(o,cfg,True,j["restart_requested_at"])
             else:
-                result=self.supervisor.runtime_probe(o["target_probe"],cfg,j["restart_requested_at"]) if automatic else self.supervisor.runtime_probe(o["target_probe"],cfg,j["restart_requested_at"],review_not_ready=accepted)
-            if automatic:require(result in ("LOADED_VERSION_VERIFIED","UNCONFIGURED_FILES_VERIFIED"),"INSTALLED_RUNTIME_NOT_VERIFIED:"+d+":"+result)
+                result=self._installation_probe(o["target_probe"],cfg,j["restart_requested_at"])
+            if automatic:require(self._runtime_identity_verified(result) or result=="UNCONFIGURED_FILES_VERIFIED","INSTALLED_RUNTIME_NOT_VERIFIED:"+d+":"+result)
             if not accepted:
-                require(result=="LOADED_VERSION_VERIFIED","INSTALLED_RUNTIME_NOT_VERIFIED:"+d+":"+result)
-                original=self.supervisor.runtime_probe(o["original_probe"],cfg)
+                require(self._runtime_identity_verified(result),"INSTALLED_RUNTIME_NOT_VERIFIED:"+d+":"+result)
+                original=self._installation_probe(o["original_probe"],cfg)
                 require(original=="VERSION_MISMATCH","ORIGINAL_RUNTIME_NOT_RULED_OUT:"+d+":"+original)
             else:
                 require(result in ("LOADED_VERSION_VERIFIED","UNCONFIGURED_FILES_VERIFIED") or result.startswith("LOADED_VERSION_NOT_READY:"),"INSTALLED_RUNTIME_NOT_VERIFIED:"+d+":"+result)
@@ -972,9 +1015,10 @@ class Engine:
             else:
                 j["rollback_probes"]=final["probes"]
                 j["activation_evidence"]=final["activation_evidence"]
-                j["functional_acceptance_pending"]={}
+                j["functional_acceptance_pending"]={d:v for d,v in final["probes"].items() if v.startswith("LOADED_VERSION_NOT_READY:")}
                 j["automatic_verification"]={"status":"VERIFIED","attempts":attempt,"last_checked":utc(),"reason":None}
                 detail="Core and exact target runtime verified automatically; no additional restart"
+                if j["functional_acceptance_pending"]:detail+="; functional warnings remain"
                 if j["activation_evidence"]=="TARGET_RUNTIME_VERIFIED_RESTART_ACK_UNCERTAIN":detail+="; restart acknowledgement remains uncertain"
                 self._write(j,"COMPLETED",detail)
             return self.public_journal()

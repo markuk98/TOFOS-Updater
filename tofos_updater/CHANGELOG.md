@@ -1,3 +1,7 @@
+## V1.36
+- Distinguish exact running version/registration from functional health. Known NOT_READY versions can be updated with amber review warnings; current tests may be interrupted by restart. No operational function is declared healthy.
+- When Core returns and exact fresh target versions are verified, functional warnings do not lock future selection. If a restart acknowledgement is lost, distinct fresh target versions can independently establish activation. Keep file hashes, rollback backups, configuration checks and real dependency constraints mandatory.
+
 ## V1.35
 - Show exact reviewed component names and version changes immediately before confirmation. Checks mean preview only; warnings remain prominent. Retain the pinned bottom progress dock.
 

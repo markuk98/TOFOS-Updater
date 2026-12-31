@@ -135,10 +135,11 @@ class TransactionLock(unittest.TestCase):
                 if val=="LOADED_VERSION_VERIFIED" and e["domain"]==f.B and e["runtime_version"]=="1.0.1":
                     return "LOADED_VERSION_NOT_READY:SOURCE_MISSING" if review_not_ready else "NOT_READY"
                 return val
-            fixture.sup.runtime_probe=probe
+            fixture.sup.runtime_probe=lambda e,cfg,not_before=None,review_not_ready=False:probe(e,cfg,not_before,False)
             p=fixture.engine.preview([fixture.a1[0]["id"],b1[0]["id"]],auto_restart=True)
             result=fixture.engine.apply(p["plan_hash"],p["ids"],auto_restart=True)
             self.assertEqual(result["phase"],"DEGRADED")
+            fixture.sup.runtime_probe=probe
             ctl=Controller(fixture.engine);ctl.message="Completed";page=ctl.render().decode()
             top=page.split('class="selection-lock',1)[1].split('</div>',1)[0]
             self.assertIn("Update selection locked · DEGRADED",top)
