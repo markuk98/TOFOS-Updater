@@ -275,33 +275,35 @@ def file_report_html(report):
     return out
 def readiness_html(model,selected,primary=False):
     result=project_readiness(model,selected)
-    colour="good" if result["ready"] else "warn"
-    title="Ready · requirement covered by selection" if result["ready"] and result["covered"] else "Good to go" if result["ready"] else "Issue · review"
+    colour={"green":"good","orange":"warn","red":"major"}[result["severity"]]
+    title="Ready · requirement covered by selection" if result["ready"] and result["covered"] else "Good to go" if result["ready"] else "Major issue · review" if result["severity"]=="red" else "Issue · review"
     out=['<div class="update-readiness" data-primary="'+("yes" if primary else "no")+'" data-model="'+esc(json.dumps(model,separators=(",",":")))+'"><b class="readiness-title '+colour+'" aria-live="polite">'+title+'</b>']
     if model["rows"]:
         out.append('<ul class="readiness-list">')
         for i,(row,state) in enumerate(zip(model["rows"],result["rows"])):
-            original="good" if row["ok"] else "warn"
+            original="good" if row["ok"] else "major" if row.get("severity")=="red" else "warn"
             label="Covered by selection" if state["state"]=="covered" else "Selected version matches" if state["picked"] and state["state"]=="match" else "Selected version does not match" if state["picked"] else ""
             hide=row["kind"]=="consumer" and row["ok"] and state["state"]!="issue"
-            out.append('<li data-readiness-row="'+str(i)+'"'+(" hidden" if hide else "")+'><span class="'+original+'">'+esc(row["text"])+'</span> <b class="readiness-projection '+("warn" if state["state"]=="issue" else "good")+'">'+esc(label)+'</b></li>')
+            out.append('<li data-readiness-row="'+str(i)+'"'+(" hidden" if hide else "")+'><span class="'+original+'">'+esc(row["text"])+'</span> <b class="readiness-projection '+({"green":"good","orange":"warn","red":"major"}[state["severity"]])+'">'+esc(label)+'</b></li>')
         out.append('</ul>')
     if model.get("checked_at"):out.append('<small class="muted">Checked '+esc(model["checked_at"][11:16])+' UTC</small>')
     return "".join(out)+"</div>"
 
-def reviewed_versions_html(versions,entries,warning_domains=()):
+def reviewed_versions_html(versions,entries,warning_domains=(),major_domains=()):
     """Display only exact reviewed apply rows; a tick describes preview, not installation."""
-    out=['<section class="review-versions" id="review-versions" aria-label="Updates in reviewed plan"><h3>Updates in this plan · '+esc(len(versions))+'</h3><p class="muted">✓ Plan checked · not installed yet. Review any warnings below.</p><ul>']
+    out=['<section class="review-versions" id="review-versions" aria-label="Updates in reviewed plan"><h3>Updates in this plan · '+esc(len(versions))+'</h3><p class="muted">Plan checked · not installed yet</p><ul>']
     for row in versions:
         domain=row["domain"]
         ident=domain+"@"+str(row["to"])
         name=entries.get(ident,{}).get("name") or domain
         if name.startswith("TOFOS "):name=name[6:]
         controlled=any(row.get(k) for k in ("first_install","unconfigured_install","local_baseline","local_dependencies"))
-        advisory=domain in warning_domains
+        advisory=domain in warning_domains or domain in major_domains
+        major=domain in major_domains
+        status="red" if major else "orange" if controlled or advisory else "green"
         before="Not installed" if row.get("original_absent") else (version_label(row.get("from")) or "Unknown")
         after=version_label(row.get("to")) or "Unknown"
-        out.append('<li><span class="review-version-name">'+esc(name)+'</span><span class="review-version-change">'+esc(before)+' → '+esc(after)+'</span><span class="'+('warn' if controlled or advisory else 'good')+'" aria-label="'+('Warning to review' if advisory else 'Explicit review required' if controlled else 'Plan checked')+'">'+('⚠ Issue' if advisory else '⚠ Review' if controlled else '✓')+'</span></li>')
+        out.append('<li class="review-row-'+status+'"><span class="review-version-name">'+esc(name)+'</span><span class="review-version-change">'+esc(before)+' → '+esc(after)+'</span><span class="'+('major' if major else 'warn' if controlled or advisory else 'good')+'" aria-label="'+('Warning to review' if advisory else 'Explicit review required' if controlled else 'Plan checked')+'">'+('✕ Major issue' if major else '⚠ Issue' if advisory else '⚠ Review' if controlled else '✓')+'</span></li>')
     out.append('</ul></section>')
     return ''.join(out)
 
@@ -350,8 +352,8 @@ main{padding:10px;max-width:100%}h1{font-size:1.5rem;margin:4px 0}h2{font-size:1
 :root{--u-page:var(--primary-background-color,#151b25);--u-text:var(--primary-text-color,#f3f6fa);--u-panel:var(--card-background-color,#202a39);--u-muted:var(--secondary-text-color,#b7c6d6);--u-border:var(--divider-color,#3d495c);--u-link:#a9cfff;--u-approved:#9ce0c1;--u-warn:#fbd38d;--u-current:#202a39;--u-eligible:#19382c;--u-eligible-line:#7de0a5;--u-blocked:#39282b;--u-blocked-line:#efadad;--u-review:#383120;--u-review-line:#fbd38d;--u-card-detail:#182332;--u-message:#253449;--u-secondary:#273549;--u-secondary-text:#fff;--u-badge:#344256}
 @media(prefers-color-scheme:light){:root{--u-page:var(--primary-background-color,#f3f5f8);--u-text:var(--primary-text-color,#162435);--u-panel:var(--card-background-color,#fff);--u-muted:var(--secondary-text-color,#40536a);--u-border:var(--divider-color,#c3cdd8);--u-link:#184e9b;--u-approved:#135b3b;--u-warn:#714600;--u-current:#f7f9fc;--u-eligible:#e5f5ea;--u-eligible-line:#187743;--u-blocked:#fce9e9;--u-blocked-line:#a12e35;--u-review:#fff2d8;--u-review-line:#9a6700;--u-card-detail:#f1f5fa;--u-message:#e5eefc;--u-secondary:#e3eaf4;--u-secondary-text:#162435;--u-badge:#dfe7f1}}
 body{background:var(--u-page);color:var(--u-text)}.panel,.status-summary,dialog.restart-confirmation{background:var(--u-panel);color:var(--u-text);border-color:var(--u-border)}.side{background:var(--u-page)}.message{background:var(--u-message)}.event{border-color:var(--u-border)}.muted{color:var(--u-muted)}.good,.update-available{color:var(--u-approved)}.warn,.restart-banner{color:var(--u-warn)}a,summary{color:var(--u-link)}pre{background:var(--u-card-detail);color:var(--u-text)}button.secondary{background:var(--u-secondary);color:var(--u-secondary-text)}.badge{background:var(--u-badge);color:var(--u-text)}
-.release-card{border:1px solid var(--u-border);border-inline-start:5px solid var(--u-border);border-radius:10px;margin:9px 0;padding:12px;background:var(--u-current)}.release-card.card-eligible{background:var(--u-eligible);border-inline-start-color:var(--u-eligible-line)}.release-card.card-blocked{background:var(--u-blocked);border-inline-start-color:var(--u-blocked-line)}.release-card.card-review{background:var(--u-review);border-inline-start-color:var(--u-review-line)}
-.release-status{display:inline-flex;align-items:baseline;gap:.35em;font-weight:700;line-height:1.45}.status-eligible{color:var(--u-approved)}.status-blocked{color:var(--u-blocked-line)}.status-review{color:var(--u-warn)}.status-current{color:var(--u-muted)}.batch-master{font-weight:700;display:flex;align-items:center;gap:8px;min-height:44px}.batch-master input{flex-shrink:0}.batch-count{margin:4px 0}.batch-note{margin:4px 0}button:focus-visible,input:focus-visible,a:focus-visible,summary:focus-visible{outline:3px solid var(--u-link);outline-offset:2px}
+.release-card{border:1px solid var(--u-border);border-inline-start:5px solid var(--u-border);border-radius:10px;margin:9px 0;padding:12px;background:var(--u-current)}.release-card.card-eligible{background:var(--u-eligible);border-inline-start-color:var(--u-eligible-line)}.release-card.card-major,.release-card.card-blocked{background:var(--u-blocked);border-inline-start-color:var(--u-blocked-line)}.release-card.card-review{background:var(--u-review);border-inline-start-color:var(--u-review-line)}
+.major{color:var(--u-blocked-line)}.review-versions .review-row-green{background:var(--u-eligible)}.review-versions .review-row-orange{background:var(--u-review)}.review-versions .review-row-red{background:var(--u-blocked)}.review-versions li{padding:8px;border-radius:5px;margin:4px 0}.release-status{display:inline-flex;align-items:baseline;gap:.35em;font-weight:700;line-height:1.45}.status-eligible{color:var(--u-approved)}.status-blocked{color:var(--u-blocked-line)}.status-review{color:var(--u-warn)}.status-current{color:var(--u-muted)}.batch-master{font-weight:700;display:flex;align-items:center;gap:8px;min-height:44px}.batch-master input{flex-shrink:0}.batch-count{margin:4px 0}.batch-note{margin:4px 0}button:focus-visible,input:focus-visible,a:focus-visible,summary:focus-visible{outline:3px solid var(--u-link);outline-offset:2px}
 @media(max-width:900px){.release-card{padding:12px;gap:6px}.release-card .card-versions{background:var(--u-card-detail);color:var(--u-text)}}
 
 /* One bottom status dock; reserve space beneath content, including iOS safe area. */
@@ -386,7 +388,7 @@ CONFIRM_JS="""(()=>{const d=document.getElementById('restart-confirmation');if(!
 CONFIRM_HASH=base64.b64encode(hashlib.sha256(CONFIRM_JS.encode()).digest()).decode()
 BATCH_JS="""(()=>{const master=document.getElementById('select-all-eligible'),info=document.getElementById('batch-selection-count');if(!info)return;const all=Array.from(document.querySelectorAll('input[type=checkbox][form="batch-selection"][name="selected"]')),eligible=all.filter(x=>x.dataset.batchEligible==='yes');const refresh=()=>{const n=eligible.filter(x=>x.checked).length;if(master){master.checked=eligible.length>0&&n===eligible.length;master.indeterminate=n>0&&n<eligible.length}info.textContent=all.filter(x=>x.checked).length+' selected · '+eligible.length+' latest selectable'};if(master)master.addEventListener('change',()=>{if(master.checked)all.forEach(x=>{x.checked=eligible.includes(x)});else eligible.forEach(x=>{x.checked=false});refresh()});all.forEach(x=>x.addEventListener('change',()=>{if(x.checked)all.filter(y=>y!==x&&x.dataset.domain&&y.dataset.domain===x.dataset.domain).forEach(y=>y.checked=false);refresh()}));refresh()})();"""
 BATCH_HASH=base64.b64encode(hashlib.sha256(BATCH_JS.encode()).digest()).decode()
-READINESS_JS="""(()=>{const read=()=>{const marker=document.getElementById('readiness-selection'),boxes=Array.from(document.querySelectorAll('input[type=checkbox][form="batch-selection"][name="selected"]'));let selected={};try{selected=JSON.parse(marker?.dataset?.selected||'{}')}catch(_){};if(boxes.length){selected={};for(const box of boxes)if(box.checked&&box.dataset.domain)selected[box.dataset.domain]=box.value}return selected};const widgets=Array.from(document.querySelectorAll('.update-readiness[data-model]'));const refresh=()=>{const selected=read();for(const widget of widgets){let model;try{model=JSON.parse(widget.dataset.model)}catch(_){continue}let issues=0,covered=0;model.rows.forEach((row,i)=>{const picked=row.kind!=='static'?selected[row.domain]:null;const ok=picked?row.cover.includes(picked):row.ok;if(!ok)issues++;const matches=!!picked&&ok&&!row.ok;if(matches)covered++;const item=widget.querySelector('[data-readiness-row="'+i+'"]');if(item)item.hidden=row.kind==='consumer'&&row.ok&&ok;const badge=widget.querySelector('[data-readiness-row="'+i+'"] .readiness-projection');if(!badge)return;badge.textContent=matches?'Covered by selection':picked&&ok?'Selected version matches':picked?'Selected version does not match':'';badge.className='readiness-projection '+(ok?'good':'warn')});const title=widget.querySelector('.readiness-title');if(title){title.textContent=issues?'Issue · review':covered?'Ready · requirement covered by selection':'Good to go';title.className='readiness-title '+(issues?'warn':'good')}if(widget.dataset.primary==='yes'){const card=widget.closest('.release-card');if(card&&!card.classList.contains('card-blocked')){card.classList.remove('card-current','card-review','card-eligible');card.classList.add(issues?'card-review':'card-eligible');const update=card.querySelector('[data-update-label]');if(update){update.classList.remove('good','warn');update.classList.add(issues?'warn':'good')}}}}};document.querySelectorAll('input[type=checkbox][form="batch-selection"][name="selected"],#select-all-eligible').forEach(box=>box.addEventListener('change',refresh));refresh()})();"""
+READINESS_JS="""(()=>{const read=()=>{const marker=document.getElementById('readiness-selection'),boxes=Array.from(document.querySelectorAll('input[type=checkbox][form="batch-selection"][name="selected"]'));let selected={};try{selected=JSON.parse(marker?.dataset?.selected||'{}')}catch(_){};if(boxes.length){selected={};for(const box of boxes)if(box.checked&&box.dataset.domain)selected[box.dataset.domain]=box.value}return selected};const widgets=Array.from(document.querySelectorAll('.update-readiness[data-model]'));const refresh=()=>{const selected=read();for(const widget of widgets){let model;try{model=JSON.parse(widget.dataset.model)}catch(_){continue}let issues=0,covered=0,major=0;model.rows.forEach((row,i)=>{const picked=row.kind!=='static'?selected[row.domain]:null;const ok=picked?row.cover.includes(picked):row.ok;if(!ok){issues++;if(row.severity==='red')major++;}const matches=!!picked&&ok&&!row.ok;if(matches)covered++;const item=widget.querySelector('[data-readiness-row="'+i+'"]');if(item)item.hidden=row.kind==='consumer'&&row.ok&&ok;const badge=widget.querySelector('[data-readiness-row="'+i+'"] .readiness-projection');if(!badge)return;badge.textContent=matches?'Covered by selection':picked&&ok?'Selected version matches':picked?'Selected version does not match':'';badge.className='readiness-projection '+(ok?'good':row.severity==='red'?'major':'warn')});const title=widget.querySelector('.readiness-title');if(title){title.textContent=major?'Major issue · review':issues?'Issue · review':covered?'Ready · requirement covered by selection':'Good to go';title.className='readiness-title '+(major?'major':issues?'warn':'good')}if(widget.dataset.primary==='yes'){const card=widget.closest('.release-card');if(card&&!card.classList.contains('card-blocked')){card.classList.remove('card-current','card-review','card-eligible','card-major');card.classList.add(major?'card-major':issues?'card-review':'card-eligible');const update=card.querySelector('[data-update-label]');if(update){update.classList.remove('good','warn','major');update.classList.add(major?'major':issues?'warn':'good')}}}}};document.querySelectorAll('input[type=checkbox][form="batch-selection"][name="selected"],#select-all-eligible').forEach(box=>box.addEventListener('change',refresh));refresh()})();"""
 READINESS_HASH=base64.b64encode(hashlib.sha256(READINESS_JS.encode()).digest()).decode()
 SELECTION_JS="""(()=>{const marker=document.getElementById('selection-context');if(!marker)return;const key='tofos-updater-selection:'+location.pathname,id=marker.dataset.identity,result=marker.dataset.result,feedback=document.getElementById('selection-return-status');const all=()=>Array.from(document.querySelectorAll('input[type=checkbox][form="batch-selection"][name="selected"]')).filter(x=>!x.disabled);const valid=typeof id==='string'&&/^[a-f0-9]{64}$/.test(id);try{let saved=null;try{saved=JSON.parse(sessionStorage.getItem(key))}catch(_){};const matches=valid&&saved&&saved.identity===id&&Array.isArray(saved.ids)&&saved.ids.length<=100&&saved.ids.every(x=>typeof x==='string');if((result==='refused'||result==='cancelled')&&matches){const selected=new Set(saved.ids),boxes=all();boxes.forEach(x=>{x.checked=selected.has(x.value)});const count=boxes.filter(x=>x.checked).length;if(feedback)feedback.textContent=count?'Restored '+count+' explicitly selected release'+(count===1?'':'s')+'. Review again when ready.':'No selected release is currently selectable. Review the component list.';sessionStorage.removeItem(key)}else if(result!=='review'||!matches){if(feedback&&saved&&(result==='refused'||result==='cancelled'))feedback.textContent='Previous selections were not restored because the catalogue, managed components, local files or verification changed. Select again after reviewing.';sessionStorage.removeItem(key)};document.addEventListener('submit',e=>{const form=e.target,button=e.submitter||(form&&typeof form.querySelector==='function'?form.querySelector('button[name=action]'):null),action=button?.name==='action'?button.value:'';if(action==='preview_selected'&&form?.id==='batch-selection'&&valid){const ids=all().filter(x=>x.checked).map(x=>x.value);if(ids.length<=100)sessionStorage.setItem(key,JSON.stringify({identity:id,ids}));else sessionStorage.removeItem(key)}else if(action!=='cancel')sessionStorage.removeItem(key)})}catch(_){}})();"""
 SELECTION_HASH=base64.b64encode(hashlib.sha256(SELECTION_JS.encode()).digest()).decode()
@@ -406,11 +408,13 @@ def dock_status(message,job_label,running,preview,j,scheduled,copy_error,selecti
         return "error","Action needed",message.splitlines()[0] if message else "Check the details",message
     if preview:
         if preview.get("kind")=="apply":
+            if preview.get("review_severity")=="red":return "error","Major issue · review warnings","",message
+            if preview.get("review_severity")=="orange":return "waiting","Issue · review warnings","",message
             issues=preview.get("dependency_warnings") or preview.get("runtime_warnings") or any(any(row.get(k) for k in ("first_install","unconfigured_install","local_baseline","local_dependencies")) for row in preview.get("versions",[]))
             if preview.get("readiness_covered") and not preview.get("runtime_warnings") and not any(any(row.get(k) for k in ("first_install","unconfigured_install","local_baseline","local_dependencies")) for row in preview.get("versions",[])):
-                return "success","Good to go · requirements covered","Review current warnings and confirm",message
-            if issues:return "waiting","Issue · review warnings","Your decision whether to proceed",message
-            return "success","Good to go","Review and confirm your selection",message
+                return "success","Good to go · requirements covered","",message
+            if issues:return "waiting","Issue · review warnings","",message
+            return "success","Good to go","",message
         return "waiting","Review ready",job_label or "Review the exact plan",message
     if scheduled:return "waiting","Verifying","Waiting for runtime evidence",j.get("detail") or message
     if phase in ("DEGRADED","MANUAL_RECOVERY"):
@@ -660,13 +664,13 @@ class Controller:
             if not clear_for_update and self.message in ("Completed",phase):
                 display_message="Job finished. Transaction remains "+str(phase)+"; review the selection lock below."
             csrf='<input type="hidden" name="csrf" value="'+esc(self.csrf)+'">'
-            restart_choice='<label><input type="checkbox" name="auto_restart" value="yes"> Restart HA automatically after installing</label>'
+            restart_choice='<label><input type="checkbox" name="auto_restart" value="yes"> Restart HA automatically after installing</label><small class="muted">Unchecked: restart manually.</small>'
             def form(action,label,content="",secondary=False):
                 return '<form method="post" action="">'+csrf+content+'<button '+('class="secondary" ' if secondary else '')+'name="action" value="'+esc(action)+'">'+esc(label)+'</button></form>'
             s=['<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>TOFOS Updater</title><style>',CSS,'</style>']
             if self.running:s.append('<meta http-equiv="refresh" content="4">')
             elif scheduled:s.append('<meta http-equiv="refresh" content="15">')
-            s.append('</head><body><main><h1>TOFOS Updater · V1.39</h1><p class="muted">Private, version-pinned custom components</p><div class="layout"><section class="inventory">')
+            s.append('</head><body><main><h1>TOFOS Updater · V1.40</h1><p class="muted">Private, version-pinned custom components</p><div class="layout"><section class="inventory">')
             s.append('<div class="panel"><b>Core:</b> '+esc(v.get("core_version") or "Not checked")+' · <span class="'+('good' if v.get("core_health")=="RUNNING" else "warn")+'">'+esc(v.get("core_health"))+'</span><br><b>Mode:</b> '+('Writes enabled; approved releases only' if v.get("apply_enabled") else '<span class="warn">Read-only / file verification</span>'))
             if not self.running:
                 s.append(form("sync","Sync catalogue"))
@@ -731,7 +735,7 @@ class Controller:
                     icon,label={"eligible":("⬆","Eligible to review"),"review":("◐","Explicit review required"),"blocked":("–","Not selectable")}.get(kind,("–","Unavailable"))
                     if not r["reasons"]:
                         model=readiness.get(r["id"])
-                        colour="good" if model and project_readiness(model,projected_selection)["ready"] else "warn" if model else "muted"
+                        colour={"green":"good","orange":"warn","red":"major"}[project_readiness(model,projected_selection)["severity"]] if model else "muted"
                         return '<b class="release-status update-available '+colour+'" data-update-label="yes"><span aria-hidden="true">⬆</span> Update available · '+esc(r["available_label"])+'</b>'
                     return '<b class="release-status status-current"><span aria-hidden="true">–</span> Newer release available · Unavailable</b>' 
                 if r["relationship"]=="Up to date (files verified)":
@@ -763,6 +767,11 @@ class Controller:
             p=self.preview if not self.running else None
             readiness=self._readiness()
             projected_selection={self.engine.entries[i]["domain"]:i for i in (p.get("ids",[]) if p and p.get("kind")=="apply" else []) if i in self.engine.entries}
+            review_models={}
+            if p and p.get("kind")=="apply":
+                review_models=operator_readiness(self.engine.entries,p["installed"],p["core"],p.get("runtime_warnings",{}))
+                readiness={**readiness,**{i:review_models[i] for i in p["ids"] if i in review_models}}
+
             s.append('<span id="readiness-selection" data-selected="'+esc(json.dumps(projected_selection,separators=(",",":")))+'" hidden></span>')
             batch_available=not self.running and v.get("apply_enabled") and clear_for_update and not p
             batch_rows=[r for r in ui_releases if not r["reasons"]]
@@ -773,7 +782,7 @@ class Controller:
             refusal_markup=('<div id="preview-selection-refused" class="preview-selection-refused message" role="alert" tabindex="-1"><b>Selection not previewed</b><p>'+esc(display_message)+'</p><p>No update was applied. Review the reason, adjust your selections if needed, and preview again.</p>'+copy_error_html(self.copy_error)+'</div>') if self.selection_result=="refused" else ""
             return_feedback='<p id="selection-return-status" class="muted" role="status" aria-live="polite">If selections were not restored, review the component list and select again.</p>' if self.selection_result in ("refused","cancelled") else ""
             if batch_available and batch_rows:
-                s.append('<div class="panel batch-controls" id="batch-controls"><h2>Review selected releases together</h2><p class="muted">Tick exactly the releases to install, then preview. No updates are added automatically; dependency and runtime warnings appear only in the selected plan.</p>')
+                s.append('<div class="panel batch-controls" id="batch-controls"><h2>Review selected releases together</h2><p class="muted">Select updates, then review compatibility together.</p>')
                 if auto_ids:
                     s.append('<label class="batch-master"><input id="select-all-eligible" type="checkbox" aria-describedby="batch-selection-help"> Select all latest updates</label><p id="batch-selection-help" class="muted batch-note">Selects '+str(len(auto_ids))+' latest selectable releases. Review exactly these selections before confirming; no files are changed.</p><p id="batch-selection-count" class="muted batch-count" aria-live="polite">0 selected · '+str(len(auto_ids))+' latest selectable</p>')
                 else:s.append('<p class="muted">Select individual releases to review.</p><p id="batch-selection-count" class="muted batch-count" aria-live="polite">0 selected · 0 latest selectable</p>')
@@ -814,10 +823,19 @@ class Controller:
                 s.append('<div class="panel inline-review" id="exact-plan-review" tabindex="-1" data-review-kind="'+esc(p["kind"])+'"><h2>Review '+esc(p["kind"])+' plan</h2>')
                 if p["kind"]=="apply":
                     controlled=any(x.get("first_install") or x.get("unconfigured_install") or x.get("local_baseline") or x.get("local_dependencies") for x in p["versions"])
-                    if controlled and p.get("operator_selected"):s.append('<p class="warn"><b>Review local differences or setup requirements.</b> Exact files will be backed up; you choose whether to restart now or later.</p>')
-                    elif controlled:s.append('<p class="restart-banner"><b>Manual restart required.</b> This plan includes a first/files-only installation or local file differences. Confirm the files below, then press Restart HA when installation finishes. No automatic restart will occur.</p>')
-                    else:s.append('<p class="muted"><b>Restart choice:</b> use the checkbox beside the final confirmation. Checked = automatic restart after configuration passes; unchecked = manual restart.</p>')
+                    unresolved={};warning_domains=set();major_domains=set()
+                    for item in p["versions"]:
+                        d=item["domain"];model=review_models.get(d+"@"+str(item["to"]))
+                        if model:
+                            result=project_readiness(model,projected_selection)
+                            issues=[row["text"] for row,st in zip(model["rows"],result["rows"]) if st["state"]=="issue"]
+                            if issues:unresolved[d]=issues;warning_domains.add(d)
+                            if result["severity"]=="red":major_domains.add(d)
+                        if any(item.get(k) for k in ("first_install","unconfigured_install","local_dependencies")):
+                            warning_domains.add(d);unresolved.setdefault(d,[]).append("Setup or local dependency review required")
+                    if controlled:s.append('<p class="warn">Review local differences or setup requirements.</p>')
                 if p["kind"]=="apply":
+                    if p.get("dependency_warnings") or p.get("runtime_warnings"):s.append('<details class="review-compatibility"><summary>Compatibility details</summary>')
                     for warning in p.get("dependency_warnings",[]):
                         reason=warning.get("reason","selected or installed")
                         covered=False
@@ -825,17 +843,15 @@ class Controller:
                             detail="Currently installed provider: "+str(warning["observed"] or "not installed")+"."
                             covered=warning.get("selected_provider") in warning["accepted"]
                         elif reason=="Currently installed consumer declares a different dependency":
-                            detail="The installed consumer's catalogue declaration differs from your selected provider version "+str(warning["observed"] or "unknown")+"."
+                            detail="Selected provider: "+str(warning["observed"] or "unknown")+"."
                             consumer_target=self.engine.entries.get(projected_selection.get(warning["consumer"]),{})
                             edges=[x for x in consumer_target.get("dependencies",[]) if x["domain"]==warning["provider"]]
                             covered=bool(edges) and all(warning.get("selected_provider") in dependency_versions(x) for x in edges)
                         else:detail=reason+": "+str(warning["observed"] or "absent")+"."
-                        s.append('<p class="warn"><b>Dependency warning:</b> '+esc(warning["consumer"])+' declares '+esc(warning["provider"])+' '+esc("/".join(warning["accepted"]) or "unverified")+'. '+esc(detail)+(' Selected provider: '+esc(warning["selected_provider"])+'.' if warning.get("selected_provider") and reason!="Currently installed consumer declares a different dependency" else '')+(' Selected consumer: '+esc(warning["selected_consumer"])+'.' if warning.get("selected_consumer") else '')+(' <b class="good">Covered by selection (declared versions).</b>' if covered else ' This is a catalogue warning, not proof of failure.')+' You decide whether to continue.</p>')
+                        s.append('<p class="'+('muted' if covered else 'warn')+'"><b>Dependency warning:</b> '+esc(warning["consumer"])+' declares '+esc(warning["provider"])+' '+esc("/".join(warning["accepted"]) or "unverified")+' · '+esc(detail)+(' Selected provider: '+esc(warning["selected_provider"])+'.' if warning.get("selected_provider") and reason!="Currently installed consumer declares a different dependency" else '')+(' Selected consumer: '+esc(warning["selected_consumer"])+'.' if warning.get("selected_consumer") else '')+(' <b class="good">Covered by selection (declared versions).</b>' if covered else '')+'</p>')
                     for domain,warning in p.get("runtime_warnings",{}).items():
-                        s.append('<p class="warn"><b>'+esc(domain)+'</b>: runtime health/identity warning '+esc(warning)+'. Continuing is allowed; a restart can interrupt a running trial.</p>')
-                    if p.get("dependency_warnings") or p.get("runtime_warnings"):
-                        warnings=json.dumps({"dependencies":p.get("dependency_warnings",[]),"runtime":p.get("runtime_warnings",{})},indent=2)
-                        s.append(copy_error_html(warnings).replace("Copy error","Copy warnings"))
+                        s.append('<p class="warn"><b>'+esc(domain)+'</b>: runtime health/identity warning '+esc(warning)+'.</p>')
+                    if p.get("dependency_warnings") or p.get("runtime_warnings"):s.append('</details>')
                 technical='<pre>'+rowtext({k:p[k] for k in p if k in ("versions","core","plan_hash","action","ids","probes","activation_evidence")})+'</pre>'
                 if p["kind"]=="apply":
                     removed=sum(sum(not is_cache(path) for path in x.get("removed",[])) for x in p["versions"])
@@ -847,14 +863,13 @@ class Controller:
                     ids=''.join('<input type="hidden" name="selected" value="'+esc(i)+'">' for i in p["ids"])
                     first=[x.get("first_install") or x.get("unconfigured_install") for x in p["versions"] if x.get("first_install") or x.get("unconfigured_install")]
                     if first:
-                        s.append('<p class="warn">A first/files-only installation needs separate setup after restart.'+(' Choose restart policy below.' if p.get("operator_selected") else ' Explicit restart required.')+'</p>')
+                        s.append('<p class="warn">First installation requires setup after restart.</p>')
                         for x in p["versions"]:
                             spec=x.get("first_install") or x.get("unconfigured_install")
                             if spec:s.append('<p class="warn"><b>'+esc(x["domain"])+'</b>: '+esc(spec["post_install"])+'</p>')
                     elif any(x.get("local_baseline") or x.get("local_dependencies") for x in p["versions"]):
-                        s.append('<p class="warn">Local files differ from the catalogue. The exact current folder will be backed up and restored on rollback. Review the differences above; '+('you decide restart timing.' if p.get("operator_selected") else 'explicit restart required.')+'</p>')
-                    else:s.append('<p class="muted">Choose whether to restart in the confirmation below.</p>')
-                    s.append('<p>Install files and check configuration, then '+('use explicit Restart HA. Setup and runtime acceptance remain separate.' if not p.get("operator_selected") and (first or any(x.get("local_baseline") or x.get("local_dependencies") for x in p["versions"])) else 'restart once automatically if checked; otherwise wait for explicit Restart HA.')+'</p>')
+                        s.append('<p class="warn">Local files differ; originals will be backed up.</p>')
+
                 elif p["kind"]=="pending":s.append('<p>'+('Restart HA once after rechecking pending files and configuration.' if p["action"]=="restart" else 'Restore verified original files without a restart if original runtime is still verified.')+'</p>')
                 elif p["kind"]=="restore_accept":
                     s.append('<p class="good"><b>Original files and running versions verified.</b> Accepting records the restored baseline and unlocks selection, without moving files or restarting. Backups and journal are retained.</p>')
@@ -865,14 +880,9 @@ class Controller:
                     if str(p.get("activation_evidence","")).startswith("DAIKIN_POST_SETUP_VERIFIED_"):s.append('<p class="good">Daikin exact files and disconnected read-only configuration entry verified. Keep this setup without restarting. Physical commissioning remains separate; no successful restart acknowledgement is invented.</p>')
                     if p.get("activation_evidence")=="TARGET_RUNTIME_VERIFIED_RESTART_ACK_UNCERTAIN":s.append('<p class="warn">Restart acknowledgement was uncertain. Every distinct target runtime is now verified; the original versions are ruled out. Keeping files records this evidence, not a successful restart acknowledgement.</p>')
                 else:s.append('<p>Restore verified backup and request one normal Core restart.</p>')
-                s.append('<p>The bridge, MQTT, SQL data, automations and HA configuration are not changed by this installer.</p>')
+                if p["kind"]!="apply":s.append('<p>The bridge, MQTT, SQL data, automations and HA configuration are not changed by this installer.</p>')
                 if p["kind"]=="apply":
-                    warning_domains=set(p.get("runtime_warnings",{}))
-                    for item in p["versions"]:
-                        d=item["domain"];ident=d+"@"+str(item["to"]);model=readiness.get(ident)
-                        if model and not project_readiness(model,projected_selection)["ready"]:warning_domains.add(d)
-                        elif not model and any(d in (w["consumer"],w["provider"]) for w in p.get("dependency_warnings",[])):warning_domains.add(d)
-                    s.append(reviewed_versions_html(p["versions"],self.engine.entries,warning_domains))
+                    s.append(reviewed_versions_html(p["versions"],self.engine.entries,warning_domains,major_domains))
                 trial_rollback=p["kind"]=="rollback" and j and j.get("trial")=="CANARY"
                 can_confirm=bool(v.get("apply_enabled") and not trial_rollback and (p["kind"]=="rollback" or p.get("ids")))
                 if p["kind"]=="keep":can_confirm=bool(j and j.get("phase")=="DEGRADED" and v.get("apply_enabled"))
@@ -895,6 +905,9 @@ class Controller:
                             else:
                                 content+='<p class="warn"><b>Manual restart required:</b> install files now, then use Restart HA.</p>'
                                 label="Confirm install (restart separately)" if any(x.get("original_absent") for x in p["versions"]) else "Confirm exact plan (restart separately)"
+                        if p["kind"]=="apply" and unresolved:
+                            content+='<p class="'+('major' if major_domains else 'warn')+'" id="confirm-advisory"><b>Warning:</b> '+esc(", ".join(sorted(unresolved)))+' · compatibility or setup issue.</p>'
+                            content+=copy_error_html(json.dumps(unresolved,indent=2)).replace("Copy error","Copy warnings")
                         s.append(form("confirm",label,content))
                     s.append(form("cancel","Cancel",secondary=True))
                 s.append('</div>')
@@ -954,7 +967,7 @@ class Controller:
                 kind=card_kind(rows) if d in selected else "current"
                 style_kind="current"
                 if latest["id"] in readiness:
-                    style_kind="eligible" if project_readiness(readiness[latest["id"]],projected_selection)["ready"] else "review"
+                    style_kind={"green":"eligible","orange":"review","red":"major"}[project_readiness(readiness[latest["id"]],projected_selection)["severity"]]
                 elif latest.get("local_state")=="UNSAFE_OR_INVALID":style_kind="blocked"
                 elif latest["relationship"]=="Up to date (files verified)" and j and j.get("phase")=="COMPLETED" and (j.get("rollback_probes") or {}).get(d)=="LOADED_VERSION_VERIFIED" and any(vv.get("domain")==d and vv.get("to")==latest["version"] for vv in j.get("versions",[])):
                     style_kind="eligible"
@@ -1045,10 +1058,13 @@ class Controller:
                 s.append('</div><details id="full-journal"><summary>Full transaction journal</summary><pre>'+rowtext(j)+'</pre></details>')
             else:s.append('<p class="muted">Waiting for a transaction.</p>')
             dock_preview=self.preview
-            if p and p.get("kind")=="apply" and p.get("dependency_warnings") and p.get("versions"):
-                models=[readiness.get(item["domain"]+"@"+str(item["to"])) for item in p["versions"]]
-                if all(model and project_readiness(model,projected_selection)["ready"] for model in models):
-                    dock_preview={**p,"readiness_covered":True}
+            if p and p.get("kind")=="apply" and p.get("versions"):
+                models=[review_models.get(item["domain"]+"@"+str(item["to"])) for item in p["versions"]]
+                statuses=[project_readiness(model,projected_selection)["severity"] if model else "orange" for model in models]
+                controlled=any(any(item.get(k) for k in ("first_install","unconfigured_install","local_dependencies","local_baseline")) for item in p["versions"])
+                severity="red" if "red" in statuses else "orange" if controlled or "orange" in statuses else "green"
+                dock_preview={**p,"review_severity":severity,"readiness_covered":severity=="green" and bool(p.get("dependency_warnings"))}
+
             s.append('</div></details></aside></div><p class="muted">Staging build. Sync does not modify HA. Runtime checks are not functional acceptance.</p></main>'+dock_html(dock_status(display_message,self.job_label,self.running,dock_preview,j,scheduled,self.copy_error,self.selection_result,self.job_failed),self.copy_error,j)+'<script>'+RESPONSIVE_JS+'</script><script>'+SCROLL_JS+'</script><script>'+CONFIRM_JS+'</script><script>'+SELECTION_JS+'</script><script>'+BATCH_JS+'</script><script>'+READINESS_JS+'</script><script>'+COPY_JS+'</script><script>'+FILE_COPY_JS+'</script></body></html>')
             return "".join(s).encode()
 

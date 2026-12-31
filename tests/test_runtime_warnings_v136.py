@@ -18,7 +18,7 @@ def test_health_warning_preview_and_install(self):
     self.assertEqual(p["runtime_warnings"],{t.A:"LOADED_VERSION_NOT_READY:NOT_READY"})
     ctl=Controller(self.engine)
     ctl.post({"csrf":[ctl.csrf],"action":["preview_selected"],"selected":p["ids"]})
-    self.assertIn("Continuing is allowed",ctl.render().decode())
+    self.assertIn('id="confirm-advisory"',ctl.render().decode())
     r=self.engine.apply(p["plan_hash"],p["ids"])
     self.assertEqual(r["phase"],"COMPLETED",r)
     self.assertEqual(r["functional_acceptance_pending"],{t.A:"LOADED_VERSION_NOT_READY:NOT_READY"})

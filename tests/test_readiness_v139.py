@@ -70,17 +70,52 @@ const card={classList:{contains:x=>classes.has(x),remove:(...v)=>v.forEach(x=>cl
 const w={dataset:{primary:'yes',model:JSON.stringify({rows})},closest:()=>card,querySelector:s=>{if(s==='.readiness-title')return title;let i=Number(s.match(/[0-9]+/)[0]);return s.includes('projection')?badges[i]:items[i];}};
 return {w,title,badges,classes};}
 let requirement={kind:'require',domain:'a',ok:false,cover:['a@2']};
-let one=widget([requirement]);let two=widget([requirement,{kind:'static',domain:'a',ok:false,cover:[]}]);
-const document={getElementById:()=>({dataset:{selected:'{}'}}),querySelectorAll:s=>s.startsWith('.update-readiness')?[one.w,two.w]:[a,wrong,b]};
+let one=widget([requirement]);let two=widget([requirement,{kind:'static',domain:'a',ok:false,cover:[]}]);let three=widget([{...requirement,severity:'red'}]);
+const document={getElementById:()=>({dataset:{selected:'{}'}}),querySelectorAll:s=>s.startsWith('.update-readiness')?[one.w,two.w,three.w]:[a,wrong,b]};
 vm.runInNewContext(SCRIPT,{document});
 function check(x,m){if(!x)throw Error(m)}
 function change(x,on){x.checked=on;x.listeners.forEach(fn=>fn())}
 check(one.classes.has('card-review'),'initial dependency not orange');
+check(three.classes.has('card-major'),'missing dependency not red');
 change(a,true);
 check(one.classes.has('card-eligible')&&one.badges[0].textContent==='Covered by selection','matching choice not green');
 check(two.classes.has('card-review'),'health warning must never become green');
+check(three.classes.has('card-eligible'),'covered red dependency not green');
 check(!b.checked,'auto selection is prohibited');
-change(a,false);check(one.classes.has('card-review'),'deselect not orange');
+change(a,false);check(one.classes.has('card-review'),'deselect not orange');check(three.classes.has('card-major'),'deselect not red');
 change(wrong,true);check(one.classes.has('card-review')&&one.badges[0].textContent==='Selected version does not match','wrong provider was accepted');
 """
         subprocess.run(["node","-e",program.replace("SCRIPT",json.dumps(READINESS_JS))],check=True)
+
+def test_red_missing_dependency_is_selectable_and_single_warning(self):
+    self.pairs[1][0]["dependencies"]=[{"domain":t.B,"required_version":"1.0.1"}]
+    self.engine.sync();ctl=Controller(self.engine)
+    page=ctl.render().decode()
+    self.assertIn('class="card release-card card-major" id="cc-'+t.A+'"',page)
+    self.assertIn('data-batch-eligible="yes" data-domain="'+t.A+'"',page)
+    self.assertNotIn('id="confirm-advisory"',page)
+    ctl.post({"csrf":[ctl.csrf],"action":["preview_selected"],"selected":[t.A+"@1.0.1"]})
+    page=ctl.render().decode()
+    self.assertIn('class="review-row-red"',page)
+    self.assertEqual(page.count('>Copy warnings</button>'),1)
+    self.assertEqual(page.count('id="confirm-advisory"'),1)
+    self.assertIn("Copy warnings",page)
+    self.assertLess(page.index('id="confirm-advisory"'),page.index('Confirm exact plan</button>'))
+    self.assertIn(t.A, page.split('id="confirm-advisory"',1)[1].split('</p>',1)[0])
+    self.assertEqual(ctl.preview["ids"],[t.A+"@1.0.1"])
+
+def test_review_uses_fresh_runtime_observation(self):
+    a,b=fixtures(self)
+    ctl=Controller(self.engine);ctl.render()
+    normal=self.supervisor.runtime_probe
+    def probe(e,cfg,not_before=None,review_not_ready=False):
+        return "NOT_READY" if e["domain"]==t.A else normal(e,cfg,not_before,review_not_ready)
+    self.supervisor.runtime_probe=probe
+    ctl.post({"csrf":[ctl.csrf],"action":["preview_selected"],"selected":[a,b]})
+    page=ctl.render().decode()
+    self.assertIn('class="review-row-orange"',page)
+    self.assertEqual(page.count('id="confirm-advisory"'),1)
+    self.assertIn("Current "+t.A+" runtime: NOT_READY",page)
+
+t.UpdaterTests.test_red_missing_dependency_is_selectable_and_single_warning=test_red_missing_dependency_is_selectable_and_single_warning
+t.UpdaterTests.test_review_uses_fresh_runtime_observation=test_review_uses_fresh_runtime_observation

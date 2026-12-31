@@ -1,3 +1,7 @@
+## V1.40
+- Green, orange and red update and plan backgrounds; missing requirements and explicit runtime failures are major advisory issues.
+- Review computes the proposed environment from fresh inventory and runtime observations, retains exact selections, and puts a single affected-CC warning and copy button next to confirm. No transaction policy changes.
+
 ## V1.39
 - Restore prominent Update available indicators and current per-release compatibility/health prechecks even before selection. Green ready, orange advisory issue, red genuine technical failure. No dependency veto.
 - Exact selected compatible versions can cover an identified version requirement and turn the planned update green. Keep original requirement text, separate covered status, and any unrelated runtime or integrity warning. Deselecting or selecting an incompatible version restores orange. Optional explicit named group preview; no unsolicited additions.

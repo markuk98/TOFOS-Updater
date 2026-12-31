@@ -44,7 +44,7 @@ def test_controlled_details_stay_open(self):
     page=ctl.render().decode()
     self.assertIn('<details class="review-technical" open>',page)
     self.assertIn('aria-label="Warning to review"',page)
-    self.assertIn('you choose whether to restart now or later',page)
+    self.assertIn('Unchecked: restart manually.',page)
     self.assertNotIn("restart",self.supervisor.calls)
 
 t.UpdaterTests.test_review_summary_exact_batch=test_review_summary_exact_batch

@@ -593,6 +593,9 @@ def operator_plan(entries,installed,core,selected):
         domains.add(e["domain"])
     return sorted(selected,key=lambda i:(entries[i].get("install_order",0),entries[i]["domain"]))
 
+def runtime_major(value):
+    return bool(re.search(r"(?:^|[: ;])(?:FAILED|ERROR|FAULT)(?:$|[ ;:)])",str(value).upper()))
+
 def operator_readiness(entries,installed,core,runtime_warnings):
     """Independent, advisory current requirements, with exact selection coverage IDs.
     Does not select, gate or modify releases. Health warnings are never covered by a version choice.
@@ -603,8 +606,8 @@ def operator_readiness(entries,installed,core,runtime_warnings):
     out={}
     for ident,e in selectable.items():
         d=e["domain"];rows=[]
-        def fixed(text):rows.append({"kind":"static","domain":d,"ok":False,"text":text,"cover":[]})
-        if d in runtime_warnings:fixed("Current "+d+" runtime: "+str(runtime_warnings[d]))
+        def fixed(text,major=False):rows.append({"kind":"static","domain":d,"ok":False,"text":text,"cover":[],"severity":"red" if major else "orange"})
+        if d in runtime_warnings:fixed("Current "+d+" runtime: "+str(runtime_warnings[d]),runtime_major(runtime_warnings[d]))
         local=installed.get(d,{})
         if is_local_baseline(local):fixed("Local files differ from the registered release. Exact current files will be backed up.")
         expected=e.get("ha_compatibility",{}).get("verified_versions",[])
@@ -620,8 +623,8 @@ def operator_readiness(entries,installed,core,runtime_warnings):
             text="Requires "+dd+(" "+"/".join(sorted(accepted)) if accepted else "")+" · installed "+str(actual or "not installed")
             if actual and not known:text+=" (version not verified)"
             cover=[i for i in by_domain.get(dd,[]) if not accepted or entries[i]["manifest_version"] in accepted]
-            rows.append({"kind":"require","domain":dd,"ok":ok,"text":text,"cover":cover})
-            if dd in runtime_warnings:fixed(dd+" runtime: "+str(runtime_warnings[dd]))
+            rows.append({"kind":"require","domain":dd,"ok":ok,"text":text,"cover":cover,"severity":"red" if not actual else "orange"})
+            if dd in runtime_warnings:fixed(dd+" runtime: "+str(runtime_warnings[dd]),runtime_major(runtime_warnings[dd]))
             elif actual and not known:fixed(dd+" running identity not verified")
         # Show effects on currently installed consumers whether or not they are managed.
         for cd,row in installed.items():
@@ -651,12 +654,15 @@ def operator_readiness(entries,installed,core,runtime_warnings):
 
 def project_readiness(model,selected):
     """Selection affects only declared version requirements; never runtime health."""
-    projected=[];covered=0;issues=0
+    projected=[];covered=0;issues=0;major=0
     for row in model["rows"]:
         picked=selected.get(row["domain"]) if row["kind"]!="static" else None
         ok=picked in row["cover"] if picked else row["ok"]
         state="covered" if picked and ok and not row["ok"] else "match" if ok else "issue"
         if state=="covered":covered+=1
-        if not ok:issues+=1
-        projected.append({"state":state,"picked":picked})
-    return {"ready":issues==0,"covered":covered,"issues":issues,"rows":projected}
+        severity="green" if ok else row.get("severity","orange")
+        if not ok:
+            issues+=1
+            if severity=="red":major+=1
+        projected.append({"state":state,"picked":picked,"severity":severity})
+    return {"ready":issues==0,"covered":covered,"issues":issues,"severity":"red" if major else "orange" if issues else "green","rows":projected}
