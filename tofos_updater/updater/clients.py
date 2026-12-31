@@ -219,12 +219,16 @@ class Supervisor:
             return "NOT_VERIFIED"
         except (Rejected,ValueError,TypeError,AttributeError):return "NOT_VERIFIED"
 
-    def runtime_probe_observation(self,e,config):
+    def card_runtime_services(self):
+        """One read-only registration snapshot for the visible readiness cards."""
+        return self._call("/core/api/services",size=10*1024*1024,timeout=8)
+
+    def runtime_probe_observation(self,e,config,services_snapshot=None):
         observed={}
-        result=self.runtime_probe(e,config,observation=observed)
+        result=self.runtime_probe(e,config,observation=observed,services_snapshot=services_snapshot)
         return result,observed
 
-    def runtime_probe(self,e,config,not_before=None,review_not_ready=False,observation=None):
+    def runtime_probe(self,e,config,not_before=None,review_not_ready=False,observation=None,services_snapshot=None):
         # Read an exact catalogue sensor's version, and component/service registration.
         # Apart from fixed reviewed response-only checks, read state and registration only.
         # Only fixed allowlisted health states and bounded version/time fields.
@@ -255,7 +259,7 @@ class Supervisor:
                         boundary=datetime.fromisoformat(not_before.replace("Z","+00:00"))
                         if boundary.tzinfo is None or datetime.now(timezone.utc)<boundary:return "STALE_RUNTIME"
                     except (ValueError,TypeError,AttributeError):return "STALE_RUNTIME"
-                rows=self._call("/core/api/services",size=10*1024*1024)
+                rows=services_snapshot if services_snapshot is not None else self._call("/core/api/services",size=10*1024*1024)
                 if not isinstance(rows,list) or not any(isinstance(x,dict) and x.get("domain")=="tofos_load_shedding" and isinstance(x.get("services"),dict) and {"diagnostics","canary_test_status"}<=x["services"].keys() for x in rows):return "SERVICE_MISSING"
                 response=self._call("/core/api/services/tofos_load_shedding/diagnostics?return_response","POST",{},size=256*1024,timeout=10)
                 if not isinstance(response,dict) or response.get("changed_states")!=[] or not isinstance(response.get("service_response"),dict):return "NOT_VERIFIED"
@@ -281,7 +285,7 @@ class Supervisor:
                 return "LOADED_VERSION_VERIFIED"
             if kind=="settled_check_v40001":
                 # Fixed response-only endpoint; no catalogue-supplied service names or body.
-                rows=self._call("/core/api/services",size=10*1024*1024)
+                rows=services_snapshot if services_snapshot is not None else self._call("/core/api/services",size=10*1024*1024)
                 if not isinstance(rows,list) or not any(isinstance(x,dict) and x.get("domain")=="tofos_settled_actuals_v4" and "check" in x.get("services",{}) for x in rows):return "SERVICE_MISSING"
                 if not_before:
                     try:
@@ -324,7 +328,7 @@ class Supervisor:
             probe=e.get("read_only_probe")
             if probe:
                 domain,service=probe.split(".")
-                rows=self._call("/core/api/services",size=10*1024*1024)
+                rows=services_snapshot if services_snapshot is not None else self._call("/core/api/services",size=10*1024*1024)
                 if not isinstance(rows,list) or not any(isinstance(x,dict) and x.get("domain")==domain and service in x.get("services",{}) for x in rows):return "SERVICE_MISSING"
             return "LOADED_VERSION_VERIFIED" if ready else "LOADED_VERSION_NOT_READY:"+state
         except HTTPFailure as exc:

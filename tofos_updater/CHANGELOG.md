@@ -1,3 +1,8 @@
+## V1.39
+- Restore prominent Update available indicators and current per-release compatibility/health prechecks even before selection. Green ready, orange advisory issue, red genuine technical failure. No dependency veto.
+- Exact selected compatible versions can cover an identified version requirement and turn the planned update green. Keep original requirement text, separate covered status, and any unrelated runtime or integrity warning. Deselecting or selecting an incompatible version restores orange. Optional explicit named group preview; no unsolicited additions.
+- Avoid repeated local inventory scans at sync completion. Reuse a read-only service-registration snapshot for the card health checks. Installation and post-install decisions remain V1.38 behavior.
+
 ## V1.38
 - Operator selects exact releases. Nothing selected means no dependency or runtime warnings. No automatically added, dropped or substituted components; Select all latest updates only checks the displayed latest selectable updates.
 - Preview warns about current installed dependency versions and health, missing dependencies, mismatched selected versions, and current subscribers that expect another version. Keep warnings even when a selected update covers them. Only the operator confirms or cancels. Green ready, orange reviewable issues, red actual failures, neutral unselected rows.

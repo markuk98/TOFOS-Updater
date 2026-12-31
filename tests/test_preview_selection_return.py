@@ -70,7 +70,7 @@ class SelectionHTTP(unittest.TestCase):
             if e["id"] in self.ids:e["install_group"]=group
         self.fixture.engine.sync()
         page=self.get();identity=self.token(page)
-        self.assertNotIn('class="panel group-preview"',page)
+        self.assertIn('class="panel group-preview"',page);self.assertIn("Optional update group",page)
         self.assertNotIn("Dependency warning:",page)
         partial=self.post(action="preview_group",install_group=group,group_identity=identity,selected=self.ids[:1])
         self.assertIn("GROUP_SELECTION_CHANGED",partial);self.assertIsNone(self.ctl.preview)

@@ -592,3 +592,71 @@ def operator_plan(entries,installed,core,selected):
         require(e["domain"] not in domains,"TWO_RELEASES_ONE_DOMAIN")
         domains.add(e["domain"])
     return sorted(selected,key=lambda i:(entries[i].get("install_order",0),entries[i]["domain"]))
+
+def operator_readiness(entries,installed,core,runtime_warnings):
+    """Independent, advisory current requirements, with exact selection coverage IDs.
+    Does not select, gate or modify releases. Health warnings are never covered by a version choice.
+    """
+    selectable={i:e for i,e in entries.items() if not operator_eligibility(e,installed.get(e["domain"],{}),core)}
+    by_domain={}
+    for ident,e in selectable.items():by_domain.setdefault(e["domain"],[]).append(ident)
+    out={}
+    for ident,e in selectable.items():
+        d=e["domain"];rows=[]
+        def fixed(text):rows.append({"kind":"static","domain":d,"ok":False,"text":text,"cover":[]})
+        if d in runtime_warnings:fixed("Current "+d+" runtime: "+str(runtime_warnings[d]))
+        local=installed.get(d,{})
+        if is_local_baseline(local):fixed("Local files differ from the registered release. Exact current files will be backed up.")
+        expected=e.get("ha_compatibility",{}).get("verified_versions",[])
+        if not (e.get("first_install") or e.get("unconfigured_install")) and core not in expected:
+            fixed("HA Core version "+str(core)+" has not been verified for this release.")
+        deps={dep["domain"]:dependency_versions(dep) for dep in e["dependencies"]}
+        for dd in (e.get("unconfigured_install") or {}).get("required_loaded_domains",[]):
+            deps.setdefault(dd,set())
+        for dd,accepted in deps.items():
+            row=installed.get(dd,{});actual=row.get("installed_version")
+            known=baseline_id(row) is not None
+            ok=bool(actual and known and (not accepted or actual in accepted))
+            text="Requires "+dd+(" "+"/".join(sorted(accepted)) if accepted else "")+" · installed "+str(actual or "not installed")
+            if actual and not known:text+=" (version not verified)"
+            cover=[i for i in by_domain.get(dd,[]) if not accepted or entries[i]["manifest_version"] in accepted]
+            rows.append({"kind":"require","domain":dd,"ok":ok,"text":text,"cover":cover})
+            if dd in runtime_warnings:fixed(dd+" runtime: "+str(runtime_warnings[dd]))
+            elif actual and not known:fixed(dd+" running identity not verified")
+        # Show effects on currently installed consumers whether or not they are managed.
+        for cd,row in installed.items():
+            base=entries.get(baseline_id(row))
+            if not base or cd==d:continue
+            for dep in base["dependencies"]:
+                if dep["domain"]!=d:continue
+                accepted=dependency_versions(dep)
+                ok=e["manifest_version"] in accepted
+                # A current compatible reverse relation is still evaluated if
+                # the operator chooses a different consumer release.
+                cover=[]
+                for candidate in by_domain.get(cd,[]):
+                    edges=[x for x in entries[candidate]["dependencies"] if x["domain"]==d]
+                    if edges and all(e["manifest_version"] in dependency_versions(x) for x in edges):cover.append(candidate)
+                rows.append({"kind":"consumer","domain":cd,"ok":ok,
+                             "text":cd+" "+base["manifest_version"]+" expects "+d+" "+"/".join(sorted(accepted)),
+                             "cover":cover})
+        # Current unverified reverse consumers cannot be assumed compatible.
+        for cd,row in installed.items():
+            if cd==d or not row.get("installed_version") or baseline_id(row):continue
+            candidates=[x for x in entries.values() if x["domain"]==cd and x["manifest_version"]==row.get("installed_version")]
+            if any(dep["domain"]==d for x in candidates for dep in x["dependencies"]):
+                fixed(cd+" installed dependency identity is unverified")
+        out[ident]={"domain":d,"id":ident,"rows":rows}
+    return out
+
+def project_readiness(model,selected):
+    """Selection affects only declared version requirements; never runtime health."""
+    projected=[];covered=0;issues=0
+    for row in model["rows"]:
+        picked=selected.get(row["domain"]) if row["kind"]!="static" else None
+        ok=picked in row["cover"] if picked else row["ok"]
+        state="covered" if picked and ok and not row["ok"] else "match" if ok else "issue"
+        if state=="covered":covered+=1
+        if not ok:issues+=1
+        projected.append({"state":state,"picked":picked})
+    return {"ready":issues==0,"covered":covered,"issues":issues,"rows":projected}

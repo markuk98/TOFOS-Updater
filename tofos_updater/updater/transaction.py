@@ -415,7 +415,7 @@ class Engine:
                     warn(d,dd,accepted,targets[dd]["manifest_version"],"Currently installed consumer declares a different dependency")
         return warnings
 
-    def _operator_runtime_warnings(self,ids,installed,cfg=None,state=None):
+    def _operator_runtime_warnings(self,ids,installed,cfg=None,state=None,services_snapshot=None):
         """Read-only status observations; this method never vetoes a plan."""
         warnings={}
         domains=set()
@@ -429,7 +429,7 @@ class Engine:
             observed={}
             try:
                 if callable(getattr(self.supervisor,"runtime_probe_observation",None)):
-                    result,observed=self.supervisor.runtime_probe_observation(entry,cfg)
+                    result,observed=self.supervisor.runtime_probe_observation(entry,cfg,services_snapshot=services_snapshot) if services_snapshot is not None else self.supervisor.runtime_probe_observation(entry,cfg)
                 else:result=self._installation_probe(entry,cfg)
             except (Rejected,ValueError,TypeError,OSError):result="NOT_VERIFIED"
             if result!="LOADED_VERSION_VERIFIED":

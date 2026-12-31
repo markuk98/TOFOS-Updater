@@ -55,7 +55,7 @@ class FileComparison(unittest.TestCase):
             card=page.split('id="local-files-'+t.A+'"',1)[1].split('</details>',1)[0]
             output=page.split('id="inventory-file-log"',1)[1].split('</details>',1)[0]
             self.assertIn("Copy file comparison",card);self.assertIn("Copy file comparison",output)
-            self.assertIn("V1.38",page);self.assertIn("'sha256-"+FILE_COPY_HASH+"'",reply.headers["Content-Security-Policy"])
+            self.assertIn("V1.39",page);self.assertIn("'sha256-"+FILE_COPY_HASH+"'",reply.headers["Content-Security-Policy"])
             self.assertNotIn("private live file contents",page);self.assertNotIn("extra private content",page)
             self.assertEqual(scan_tree(folder),before);self.assertNotIn("restart",fixture.supervisor.calls)
             self.assertIn("Copy error",copy_error_html("Known reviewed failure"))

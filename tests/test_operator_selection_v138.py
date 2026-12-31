@@ -9,12 +9,14 @@ def add_consumer(self):
     self.supervisor=t.FakeSupervisor(self.live);self.engine=self.new();self.engine.sync()
     return b1[0]["id"]
 
-def test_exact_operator_ui_no_preselection_warnings(self):
+def test_exact_operator_ui_visible_preselection_warnings(self):
     bid=add_consumer(self);aid=self.pairs[1][0]["id"]
     ctl=Controller(self.engine);page=ctl.render().decode()
     self.assertNotIn("Dependency warning:",page);self.assertNotIn("runtime health/identity warning",page)
-    self.assertNotIn("card-blocked",page.split('<style>',1)[-1].split('</style>',1)[-1])
-    self.assertNotIn('class="card release-card card-eligible"',page)
+    self.assertNotIn('class="card release-card card-blocked"',page)
+    self.assertIn('class="card release-card card-review"',page)
+    self.assertIn("Requires ",page)
+    self.assertIn("Update available",page)
     ctl.post({"csrf":[ctl.csrf],"action":["preview_selected"],"selected":[]})
     self.assertIsNone(ctl.preview)
     self.assertEqual(ctl.message,"No updates selected.")
@@ -76,7 +78,7 @@ def test_operator_green_orange_dock(self):
     p["runtime_warnings"]={t.A:"NOT_READY"}
     self.assertEqual(dock_status("",None,False,p,None,False,None,"")[0],"waiting")
 
-for f in (test_exact_operator_ui_no_preselection_warnings,test_exact_operator_confirms_only_selected_provider,test_operator_no_runtime_identity_can_warn_install_restart,test_operator_ambiguous_ack_normal_core_no_lock,test_operator_real_failure_is_red_and_does_not_restart,test_operator_green_orange_dock):
+for f in (test_exact_operator_ui_visible_preselection_warnings,test_exact_operator_confirms_only_selected_provider,test_operator_no_runtime_identity_can_warn_install_restart,test_operator_ambiguous_ack_normal_core_no_lock,test_operator_real_failure_is_red_and_does_not_restart,test_operator_green_orange_dock):
     setattr(t.UpdaterTests,f.__name__,f)
 
 def test_operator_actual_config_failure_rolls_back(self):

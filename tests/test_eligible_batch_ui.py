@@ -41,7 +41,7 @@ class EligibleUITests(unittest.TestCase):
         ctl,page=self.view();cards=Page(page).cards
         by=dict(cards)
         self.assertIn("card-current",by["cc-"+f.A])
-        self.assertIn("card-current",by["cc-"+f.C])
+        self.assertIn("card-review",by["cc-"+f.C])
         self.assertIn("card-current",by["cc-"+f.B])
         self.assertIn("card-current",by["cc-"+d])
         self.assertLess(page.index('id="cc-'+f.C+'"'),page.index('id="cc-'+f.B+'"'))
