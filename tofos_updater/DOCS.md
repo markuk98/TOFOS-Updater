@@ -73,3 +73,6 @@ Sync colours available updates against installed packages. Red means a missing r
 
 ### Provider versus consumer compatibility (V1.41)
 A CC card reports its own incoming requirements and current health only. Reverse dependencies are reported against affected installed consumers on review rather than colouring the provider. A Core-only plan can show a green Core row and orange affected consumer rows, with one confirmation warning naming the affected consumers. Compatible selected consumer releases clear the predicted impact; unrelated current health warnings remain.
+
+### Compatibility attestation (V1.42)
+Release approval and HA version attestation are separate. An empty verified_versions list does not invalidate the catalogue. The affected release remains selectable for explicit operator review if all non-compatibility file and release requirements are met; it displays the HA compatibility warning before selection and on review. Automatic eligibility still needs an exact attested HA version. Malformed metadata remains invalid.

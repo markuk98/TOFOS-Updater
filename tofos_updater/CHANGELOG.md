@@ -1,3 +1,6 @@
+## V1.42
+- Keep catalogue sync valid when an approved release has no attested HA versions. On manual selection show the existing orange compatibility warning; automatic eligibility still requires an attested version. Malformed metadata and exact-file safeguards are unchanged.
+
 ## V1.41
 - Distinguish a provider's own dependency and runtime checks from compatibility impact on installed consumers. A healthy Core can show green even when older consumers declare its previous version.
 - Review lists affected consumers separately and orange, clearing that warning when exact compatible consumer updates are selected. No installation behavior changes.

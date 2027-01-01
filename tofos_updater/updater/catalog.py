@@ -193,7 +193,10 @@ def validate_catalog(raw, allowed, repository=REPO,restrict_tofos_roots=None):
             require(type(inactive["allow_absent"]) is bool and (inactive["allow_absent"] or bool(supersedes)) and isinstance(inactive["post_install"],str) and 0<len(inactive["post_install"])<=1000,"UNCONFIGURED_INSTALL_INVALID")
             require(e["status"]=="staging" and not e["automatic_update_all_eligible"] and e["rollback_approved"] and e["manual_activation_required"] and e["manual_acceptance_required"] and e["restart_required"],"UNCONFIGURED_INSTALL_INVALID")
         if e.get("status")=="approved":
-            require(bool(compat) and qualification is None and inactive is None,"APPROVED_COMPATIBILITY_MISSING")
+            # Approval of immutable release files is distinct from HA compatibility attestation.
+            # Empty verified_versions is an advisory warning for operator selections;
+            # automatic eligibility still requires an exact verified Core version.
+            require(qualification is None and inactive is None,"APPROVED_QUALIFICATION_CONFLICT")
         # Display strings bounded; we never execute text in source catalogue.
         for k in ("name","release_label","notes","install_doc","install_group"):
             require(isinstance(e.get(k,""),str) and len(e.get(k,""))<=4000,"TEXT_INVALID")
